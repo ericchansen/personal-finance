@@ -37,6 +37,13 @@ from importers.simplefin.wealthfolio_client import (
 INFLOWS = {"DEPOSIT", "CREDIT", "INTEREST", "DIVIDEND", "TRANSFER_IN"}
 OUTFLOWS = {"WITHDRAWAL", "EXPENSE", "FEE", "TAX", "TRANSFER_OUT"}
 TRANSFERS = {"TRANSFER_IN", "TRANSFER_OUT"}
+INSTITUTION_SIGN_IN = re.compile(
+    r"Connection to .+? (?:may need|needs|requires) (?:your )?attention[.:]\s*"
+    r"(?:"
+    r"(?:auth|authentication|re-?authentication|re-?authorization) (?:is )?required"
+    r"|(?:the )?credentials (?:entered )?do not match (?:your credentials at this institution|our records)"
+    r")\.?", re.IGNORECASE,
+)
 
 
 class SnapshotObservationError(ValueError):
@@ -55,6 +62,11 @@ def read_accounts(payload: dict, *, balance_zone=timezone.utc) -> tuple[list[Sim
     seen = set()
     if not isinstance(payload.get("accounts"), list):
         raise ValueError("SimpleFIN response has no accounts array")
+    if not payload["accounts"]:
+        raise ValueError("SimpleFIN returned no accounts; existing observations were retained")
+    for field in ("errors", "errlist"):
+        if field in payload and not isinstance(payload[field], list):
+            raise ValueError(f"SimpleFIN response has an invalid {field} list")
     for account in payload["accounts"]:
         if not account.get("id") or account["id"] in seen:
             raise ValueError("SimpleFIN account ID is missing or repeated")
@@ -778,6 +790,13 @@ def sync(client, sources, mapping, *, dry_run=False, check=False):
     positions = {}
     sources = list(sources)
     by_id = {item.id: item for item in sources}
+    for source_id in mapping.keys() - by_id.keys():
+        entry = mapping[source_id]
+        if entry.get("action") == "exclude" or entry.get("localSync") is False:
+            continue
+        account = accounts.get(entry.get("wealthfolioAccountId"))
+        if account is None or account["isActive"]:
+            result["errors"].append("A mapped source is absent from the SimpleFIN response; review the connection and mapping")
     for source in sources:
         entry = mapping.get(source.id)
         if entry is None:
@@ -865,18 +884,24 @@ def main(argv=None) -> int:
         previous = root / previous if previous else None
         if previous and previous.exists() and snapshot_path.stat().st_mtime < previous.stat().st_mtime:
             raise ValueError("snapshot is older than the last sync; use --dry-run to inspect it")
-    sources, warnings = read_accounts(payload, balance_zone=client.display_timezone())
+    sources, source_errors = read_accounts(payload, balance_zone=client.display_timezone())
     result = sync(client, sources, mapping, dry_run=args.dry_run, check=args.check)
     if args.check and (result["created"] or result["updated"]):
         result["errors"].append("Saved source requires real activity changes; preview and sync before declaring it reconciled")
-    result["warnings"] = warnings + result["warnings"]
+    notices = [text for text in source_errors if INSTITUTION_SIGN_IN.fullmatch(text.strip())]
+    result["errors"] = [text for text in source_errors if text not in notices] + result["errors"]
+    result["institutionAuthWarningCount"] = len(notices)
+    if notices:
+        action = "Review the institution sign-in in SimpleFIN; its last reported values may be stale."
+        result["warnings"][:0] = [f"{text} {action}" for text in notices]
+        print(f"Warning: {len(notices)} nonblocking institution sign-in notice(s). {action}", file=sys.stderr)
     # Relative to the data directory, so host and container runs agree.
     result["snapshotPath"] = (
         snapshot_path.relative_to(root).as_posix() if snapshot_path.is_relative_to(root) else str(snapshot_path)
     )
     output = root / "simplefin" / ("local-preview.json" if args.dry_run else "local-last-sync.json")
     output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({k: v for k, v in result.items() if k != "accounts"}))
+    print(json.dumps({k: len(v) if isinstance(v, list) else v for k, v in result.items() if k != "snapshotPath"}))
     print(f"Details: {output}")
     return 2 if result["errors"] else 0
 

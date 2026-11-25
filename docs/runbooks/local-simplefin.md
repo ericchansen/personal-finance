@@ -30,13 +30,28 @@ function dc { docker compose --env-file "<your-finance-data>/compose.env" @args 
   error, never an adjustment: the sync does not invent income, spending, trades, or cash.
 - **Labels.** After a run that did not crash, `labeling apply` tags new spending rows with their
   spender; see the [labeling runbook](labeling.md). It does nothing until it is configured.
-- **Health.** Docker marks `wealthfolio-sync` unhealthy when the last sync is more than 26 hours
-  old or reported errors. For an alert that also fires when the host is off, set
+  If configured labeling fails or hasn't finished since the import, health stays red. The
+  scheduler retries just the label pass hourly without another SimpleFIN fetch.
+- **Health.** Docker checks every five minutes. An import over 26 hours old, an unusable or failed
+  response, an unrecognized provider error,
+  an absent active mapped source, or a failed reconciliation makes the check fail. Working
+  sources still import when another source fails; private details are in the result file.
+  An institution sign-in or credential-mismatch notice **in an otherwise usable response** is
+  advisory: imports and labeling continue. `docker logs wealthfolio-sync` shows a count and
+  the sign-in action, without institution names. The private result file lists the affected
+  connection in `warnings` and the count in `institutionAuthWarningCount`; check each account's
+  `balanceDate` for the age of its last observation. Sign-in notices never excuse a missing
+  mapped source, invalid units or a ledger discrepancy.
+  On Windows, `unless-stopped` cannot start Docker Desktop itself: enable
+  [Start Docker Desktop when you sign in](https://docs.docker.com/desktop/settings-and-maintenance/settings/#general)
+  if this PC should host the daily job. Neither the job nor its local check runs while the host is off.
+  For an alert that also fires when the host is off, set
   `SYNC_PING_URL` in `compose.env` to a [healthchecks.io](https://healthchecks.io) check with a
   one-day period; each run pings only its exit status.
 
 Results go to `simplefin/local-last-sync.json`; previews and checks go to
-`simplefin/local-preview.json`. Exit status `0` is clean, `2` means account errors, and `1`
+`simplefin/local-preview.json`. Exit status `0` means no hard errors (warnings are possible),
+`2` means the completed run has errors, and `1`
 means the run failed.
 
 ## Deploy

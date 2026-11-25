@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     ws = Workspace(data_dir, connect(data_dir, args.base_url), by=f"labeling {args.command}")
     if args.command in ("apply", "serve") and "events" not in ws.config:
         print("run `python -m labeling setup` first", file=sys.stderr)
-        return 0 if args.command == "apply" else 2
+        return 2
     if args.command == "serve":
         from labeling.serve import serve
         serve(ws, args.port)

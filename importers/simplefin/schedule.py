@@ -46,9 +46,20 @@ def due(now: datetime, last: datetime | None, at: time) -> bool:
 def healthy(data_dir: Path, now: datetime) -> bool:
     """A recent, error-free sync; used as the container healthcheck."""
     path = data_dir / "simplefin" / "local-last-sync.json"
-    if not path.exists() or now.timestamp() - path.stat().st_mtime > STALE.total_seconds():
+    if not path.exists():
         return False
-    return not json.loads(path.read_text(encoding="utf-8")).get("errors")
+    last = path.stat().st_mtime
+    crashed = path.with_name("local-sync-crashed")
+    if now.timestamp() - last > STALE.total_seconds() or (crashed.exists() and crashed.stat().st_mtime >= last):
+        return False
+    return not (json.loads(path.read_text(encoding="utf-8"))["errors"] or labels_due(data_dir, last))
+
+
+def labels_due(data_dir: Path, last_sync: float) -> bool:
+    labels = data_dir / "labels"
+    model = labels / "model.json"  # written last, only after apply and evaluation succeed
+    return (labels / "config.json").exists() and (
+        (labels / "apply-pending").exists() or not model.exists() or model.stat().st_mtime < last_sync)
 
 
 def todays_requests(data_dir: Path, now: datetime) -> tuple[list[Path], int]:
@@ -83,21 +94,40 @@ def run_once(data_dir: Path, extra: list[str]) -> int:
         return 1
 
 
-def label(data_dir: Path) -> None:
+def label(data_dir: Path) -> int:
     """Label the new spending rows; does nothing until labeling is configured."""
     from labeling.__main__ import main as labeling
 
     try:
-        labeling(["apply", "--data-dir", str(data_dir), "--base-url", BASE_URL])
+        return labeling(["apply", "--data-dir", str(data_dir), "--base-url", BASE_URL])
     except Exception as exc:  # noqa: BLE001 - labels must never stop the scheduler
-        print(f"labeling failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"labeling failed: {type(exc).__name__}", file=sys.stderr)
+        return 1
+
+
+def apply_labels(data_dir: Path, now: datetime) -> int:
+    marker = data_dir / "labels" / "apply-pending"
+    if not (marker.parent / "config.json").exists():
+        return 0
+    marker.touch()
+    os.utime(marker, (now.timestamp(), now.timestamp()))
+    code = label(data_dir)
+    if not code:
+        marker.unlink(missing_ok=True)
+    return code
 
 
 def poll(data_dir: Path, now: datetime, at: time, url: str | None) -> None:
     last = mtime(data_dir / "simplefin" / "local-last-sync.json", now.tzinfo)
     crash_marker = data_dir / "simplefin" / "local-sync-crashed"
     crashed = mtime(crash_marker, now.tzinfo)
-    if last is None or not due(now, last, at) or (crashed and now - crashed < RETRY):
+    if last is None or (crashed and now - crashed < RETRY):
+        return
+    if not due(now, last, at):
+        attempted = mtime(data_dir / "labels" / "apply-pending", now.tzinfo)
+        if labels_due(data_dir, last.timestamp()) and (not attempted or now - attempted >= RETRY):
+            code = apply_labels(data_dir, now)
+            ping(url, code or (0 if healthy(data_dir, now) else 2))
         return
     extra = []
     if crashed:
@@ -117,7 +147,7 @@ def poll(data_dir: Path, now: datetime, at: time, url: str | None) -> None:
         os.utime(crash_marker, (now.timestamp(), now.timestamp()))
     else:
         crash_marker.unlink(missing_ok=True)
-        label(data_dir)
+        code = max(code, apply_labels(data_dir, now))
     ping(url, code)
 
 
