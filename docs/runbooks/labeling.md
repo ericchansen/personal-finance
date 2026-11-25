@@ -4,7 +4,9 @@
 type **Spender**. Need or want is the category's budget group (Personal and Giving count as
 Want). It never edits activity rows. After each daily sync, `python -m labeling apply` writes
 account defaults, merchant labels, and model guesses above the threshold. Edits made in
-Wealthfolio win.
+Wealthfolio win. An account default, named cardmember, or model guess can fill a blank but
+cannot replace a different existing spender: `apply --dry-run` counts these as `conflicts`
+for review. The payer is evidence, not proof of who benefited.
 
 ## Labeler
 
@@ -41,7 +43,11 @@ check accounts, `deferMerchants` regexes that move merchants to the end of the q
 column, rename suggestions),
 `ledger.jsonl` (append-only reasons and history, including merchant names), `applied.json`, `model.json`,
 `eval-<version>.json`, and the local model's `llm-proposals.jsonl` and `llm-eval-<model>.json`.
-`python -m labeling status` summarizes them.
+`python -m labeling status` includes a rolling 30-day check on nonzero, date-filtered visible spending
+transactions (not all-time event totals). It reports category and spender event coverage by row and
+share of gross visible spending (absolute amounts, including refunds; not combined across currencies).
+Explicit matching decisions are separate from payer/account defaults. Coverage is not precision;
+use a blind household check set to assess whose spending the events really represent.
 
 ## Local-model categories
 
@@ -60,8 +66,10 @@ merchant, model, or prompt changes.
    whose rows all share one category (hand-set ones first) and fits a calibration. It scores accuracy,
    calibration, coverage, and precision on merchants held out from that fit, then writes
    `llm-eval-<model>.json` with the lowest threshold whose held-out precision is at least 0.95 on at least
-   30 hand-categorized merchants (or none). Rule-set categories are scored and reported but never
-   certify a threshold. Most of them came from another model's judgement, and the merchants still
+   30 labeler-confirmed merchants (or none). Wealthfolio also calls third-party API writes `manual`;
+   only a matching last row decision in the interactive labeler's ledger counts as human-confirmed.
+   Other manual/API assignments and rule-set categories are scored separately but never certify a
+   threshold; evaluations made before this provenance check cannot authorize writes. The merchants still
    uncategorized are the hard ones. So until enough merchants are categorized by hand, nothing is
    applied automatically.
 2. Run `python -m labeling llm` to propose categories for uncategorized merchants, largest dollars first
@@ -78,7 +86,8 @@ yet. The hint shows the model, its calibrated confidence, and its rationale.
 
 ## Threshold
 
-Label about 100 rows in the **Check set** tab, which shows shared-card rows without the guess
-and never trains on them. Then try `threshold` values in `config.json` with
+Label about 100 rows in the **Check set** tab by who benefited, not whose card was used.
+It hides existing labels, defaults, and predictions until you answer. Reviewed check rows
+never re-enter training, even when new imports rotate the sample. Then try `threshold` values in `config.json` with
 `python -m labeling apply --dry-run` and keep the lowest whose `checkSet.precisionAtThreshold` is at least 0.95. Until the check set has
 `minCheckLabels` (default 30) confident labels at that precision, no prediction is applied automatically.

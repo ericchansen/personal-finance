@@ -203,7 +203,7 @@ function render() {
   const set = rows.filter((r) => r.spender);
   const spender = slot("Spender", !m.spender,
     !m.spender ? `<b>${listed(tally(set.map((r) => r.spender)))}</b> <span class="muted">${listed(tally(set.map((r) => r.spenderBy)))}</span>`
-      : card.blind ? "Who spent this?"
+      : card.blind ? "Who was this spending for?"
       : `${esc(s.predicted[0][0])}? ${confCell(s.confidence)}${set.length ? ` <span class="muted">· ${m.spender} of ${n} unset</span>` : ""}`,
     `${spenderKeys()}${all}${card.blind ? "" : " · <kbd>Enter</kbd> accept"}`);
   const sorted = rows.filter((r) => r.category);

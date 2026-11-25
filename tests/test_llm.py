@@ -95,10 +95,12 @@ def test_proposals_are_typed_cached_and_suggested(world):  # noqa: F811
 
 def test_evaluation_scores_known_merchants_and_calibrates(world):  # noqa: F811
     fake, ws = world
+    ws.by = "labeling serve"
     ws.categorize("cat_food_coffee", ids=[i for i, key in ws.merchant.items() if key == "BLUE KETTLE"])
+    ws.by = "external categorizer"
     ws.categorize("cat_groceries", ids=[i for i, key in ws.merchant.items() if key == "HARDWARE STORE"])
     truth = llm.known(ws)
-    assert truth == {"BLUE KETTLE": ("cat_food_coffee", "manual"), "HARDWARE STORE": ("cat_groceries", "manual")}
+    assert truth == {"BLUE KETTLE": ("cat_food_coffee", "manual"), "HARDWARE STORE": ("cat_groceries", "unverified")}
 
     report = llm.run(ws, FakeOllama(decide), evaluate_only=True, limit=None, log=lambda _: None)
     assert report["all"]["n"] == 2 and report["all"]["accuracy"] == 1.0 and report["threshold"] is None
@@ -116,8 +118,11 @@ def test_apply_writes_confident_uncategorized_merchants_in_batches(world, tmp_pa
     client = FakeOllama(decide)
     llm.run(ws, client, evaluate_only=False, limit=None, log=lambda _: None)
     assert llm.chosen(ws) == []  # nothing is confident before an evaluation
-    (ws.dir / "llm-eval-tiny_1b.json").write_text(json.dumps(
-        {"digest": client.digest, "prompt": llm.PROMPT_VERSION, "calibration": [1.0, 0.0], "threshold": 0.6}))
+    path = ws.dir / "llm-eval-tiny_1b.json"
+    report = {"digest": client.digest, "prompt": llm.PROMPT_VERSION, "calibration": [1.0, 0.0], "threshold": 0.6}
+    path.write_text(json.dumps(report))
+    assert llm.chosen(ws) == []  # the old threshold included API-written "manual" assignments
+    path.write_text(json.dumps({**report, "evidenceVersion": llm.EVIDENCE_VERSION}))
 
     keys = [key for key, _, _ in llm.chosen(ws)]
     assert keys == ["CORNER SHOP", "HARDWARE STORE", "NORTH COFFEE", "SOUTH COFFEE", "WEST COFFEE"]  # not BLUE KETTLE, gyms, or p=0.5
