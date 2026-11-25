@@ -33,6 +33,7 @@ PROMPT = (
 PROMPT_VERSION = hashlib.sha1(PROMPT.encode()).hexdigest()[:8]
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 PRECISION, MIN_COVERED = 0.95, 30  # auto-apply only where held-out precision is at least this, on this many
+EVIDENCE_VERSION = 2  # earlier reports treated every API "manual" assignment as a human decision
 
 
 class Ollama:
@@ -150,7 +151,7 @@ def candidates(ws) -> list[str]:
 
 
 def known(ws) -> dict[str, tuple[str | None, str]]:
-    """Merchants whose rows all share one category: (the right answer, 'manual' or 'rule').
+    """Merchants with one observed category and its strongest documented provenance.
 
     A category outside Need and Want (transfers and the like) makes "none" the right answer.
     """
@@ -159,8 +160,15 @@ def known(ws) -> dict[str, tuple[str | None, str]]:
     for row_id, row in ws.rows.items():
         key = ws.merchant[row_id]
         if key and key not in skip:
-            found[key].update((a["categoryId"], a.get("source") or "manual") for a in row["assignments"]
-                              if a["taxonomyId"] == "spending_categories")
+            decisions = ws.ledger.by_activity.get(("category", row_id), [])
+            for a in row["assignments"]:
+                if a["taxonomyId"] != "spending_categories":
+                    continue
+                source = "rule" if a.get("source") == "rule" else "unverified"
+                if (a.get("source") == "manual" and decisions and decisions[-1].get("by") == "labeling serve"
+                        and decisions[-1].get("value") == a["categoryId"]):
+                    source = "manual"
+                found[key].add((a["categoryId"], source))
             found[key].update((s["categoryId"], "split") for s in row["splits"] if s["taxonomyId"] == "spending_categories")
     allowed = set(choices(ws).values())
     truth = {}
@@ -168,7 +176,8 @@ def known(ws) -> dict[str, tuple[str | None, str]]:
         categories = {c for c, _ in pairs}
         if len(categories) == 1 and "split" not in {s for _, s in pairs}:
             category = categories.pop()
-            truth[key] = (category if category in allowed else None, "manual" if ("manual" in {s for _, s in pairs}) else "rule")
+            sources = {s for _, s in pairs}
+            truth[key] = (category if category in allowed else None, next(s for s in ("manual", "unverified", "rule") if s in sources))
     return truth
 
 
@@ -196,7 +205,8 @@ class Answers:
 
 def latest_eval(ws, model: str) -> dict | None:
     path = ws.dir / f"llm-eval-{model.replace(':', '_').replace('/', '_')}.json"
-    return read_json(path, path.stat().st_mtime_ns) if path.exists() else None
+    report = read_json(path, path.stat().st_mtime_ns) if path.exists() else None
+    return report if report and report.get("evidenceVersion") == EVIDENCE_VERSION else None
 
 
 @functools.lru_cache(maxsize=16)
@@ -232,10 +242,12 @@ def chosen(ws) -> list[tuple[str, str, str]]:
     """
     categorized = {ws.merchant[i] for i, r in ws.rows.items() if r["categoryIds"]} | transfers(ws)
     found = []
+    allowed = choices(ws)
     for key, p in proposals(ws).items():
         threshold = (latest_eval(ws, p["model"]) or {}).get("threshold")
         if p["categoryId"] and threshold and p["confidence"] is not None and p["confidence"] >= threshold \
-                and key not in categorized and any(k == key for k in ws.merchant.values()):
+                and key not in categorized and key in ws.merchant.values() and p["prompt"] == PROMPT_VERSION \
+                and allowed.get(p["category"]) == p["categoryId"] and p.get("facts") == fingerprint(card(ws, key), allowed):
             found.append((key, p["categoryId"], f"llm {p['model']}@{p['digest']} p={p['confidence']:.2f}: {p['rationale']}"))
     return sorted(found)
 
@@ -269,12 +281,13 @@ def evaluate(answers: list[dict], truth: dict[str, tuple[str | None, str]]) -> d
     model = answers[0] if answers else {}
     report = {
         "model": model.get("model"), "digest": model.get("digest"), "prompt": model.get("prompt"), "at": now(),
+        "evidenceVersion": EVIDENCE_VERSION,
         "calibration": scaler.calibration, "threshold": threshold,
         "secondsPerMerchant": round(statistics.median(a["seconds"] for a in answers), 2) if answers else None,
         "note": "zero-shot, so every merchant is unseen; confidence is calibrated on the other folds; "
                 "the threshold is certified on hand-set (manual) categories only",
     }
-    for source in ("all", "manual", "rule"):
+    for source in ("all", "manual", "unverified", "rule"):
         subset = [(p, c, t) for p, c, t, s in held if source in ("all", s)]
         report[source] = {
             **nb.metrics(subset, threshold or PRECISION),

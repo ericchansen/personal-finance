@@ -16,7 +16,7 @@ import socket
 import uuid
 from collections import Counter
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 
@@ -341,6 +341,7 @@ class Workspace:
     def train(self) -> None:
         names = {i: c["name"] for i, c in self.categories.items()}
         examples, check, held_out = [], [], set(self.check_ids())
+        held_out.update(e["activityId"] for e in self.ledger.entries if e.get("check") and e.get("field") == FIELD)
         for row_id in self.rows:
             label = None if row_id in held_out else self.resolve(row_id, training=True)
             if label and label["value"] in self.spenders:
@@ -418,10 +419,17 @@ class Workspace:
             for row_id in ids:
                 if self.foreign_event(row_id):
                     continue
+                if dry_run and self.shown(row_id) != self.applied.get(row_id):
+                    result["reconciled"] += 1  # a live run records the native edit, not a replacement
+                    continue
                 label = self.resolve(row_id)
                 desired = label["value"] if label else None
-                if desired == self.shown(row_id):
+                shown = self.shown(row_id)
+                if desired == shown:
                     continue
+                if shown and label and label["source"] in ("account", "cardmember", "model"):
+                    result["conflicts"] = result.get("conflicts", 0) + 1
+                    continue  # payer evidence or a prediction cannot replace an existing spender
                 result["set" if desired else "cleared"] += 1
                 if dry_run:
                     continue
@@ -684,12 +692,19 @@ class Workspace:
 
     def view(self, row_id: str, *, blind: bool = False) -> dict:
         row = self.rows[row_id]
-        label = self.resolve(row_id)
-        guess = self.guess[row_id]
-        return {
+        facts = {
             "id": row_id, "date": row["activityDate"][:10], "amount": float(row.get("amount") or 0),
             "type": row["activityType"], "account": self.accounts.get(row["accountId"], {}).get("name", ""),
             "notes": row.get("notes") or "", "merchant": self.merchant[row_id], "name": self.display[row_id],
+        }
+        if blind:
+            reviewed = dict(self.check).get(row_id)
+            return {**facts, "spender": reviewed, "source": "user" if reviewed else None,
+                    "spenderBy": "your check answer" if reviewed else None, "guess": None}
+        label = self.resolve(row_id)
+        guess = self.guess[row_id]
+        return {
+            **facts,
             "category": ", ".join(self.categories.get(c, {}).get("name", c) for c in row["categoryIds"]),
             "needWant": self.need_want(row),
             "spender": label["value"] if label else None,
@@ -698,7 +713,7 @@ class Workspace:
             "confidence": label.get("confidence") if label else None,
             "reasons": label.get("reasons", []) if label else [],
             "note": label.get("note") if label else None,
-            "guess": None if blind else {k: guess[k] for k in ("value", "confidence", "reasons")},
+            "guess": {k: guess[k] for k in ("value", "confidence", "reasons")},
         }
 
     def explain(self, row_id: str, label: dict | None) -> dict:
@@ -775,6 +790,27 @@ class Workspace:
         keys, rules = {self.merchant[i] for i in ids}, {self.native[i] for i in ids if i in self.native}
         return [r for r in self.rules_list() if r.get("merchant") in keys or r["id"] in rules]
 
+    def coverage(self, start: date, end: date) -> dict:
+        """Observed native assignments, not accuracy. Use gross visible amounts so refunds don't cancel spend."""
+        rows = {i: r for i, r in self.rows.items() if r.get("visibleSpendingAmount")
+                and start <= datetime.fromisoformat(r["activityDate"]).astimezone(self.zone).date() <= end}
+        currencies = {r.get("currency") for r in rows.values()}
+        total = sum(abs(r["visibleSpendingAmount"]) for r in rows.values())
+
+        def measure(ids):
+            ids = list(ids)
+            amount = sum(abs(rows[i]["visibleSpendingAmount"]) for i in ids)
+            return {"rows": len(ids), "shareOfGrossSpend": round(amount / total, 4)
+                    if total and len(currencies) == 1 and None not in currencies else None}
+
+        return {"from": start.isoformat(), "through": end.isoformat(), "visibleRows": len(rows),
+                "hasCategory": measure(i for i, r in rows.items() if r["categoryIds"]),
+                "hasSpenderEvent": measure(i for i in rows if self.shown(i) is not None),
+                "matchesExplicitSpenderDecision": measure(
+                    i for i in rows if self.shown(i) is not None
+                    and (label := self.resolve(i)) and label["source"] in ("user", "wealthfolio-ui", "merchant")
+                    and self.shown(i) == label["value"])}
+
     def status(self) -> dict:
         counts: dict[str, int] = {}
         for row_id in self.rows:
@@ -786,5 +822,7 @@ class Workspace:
             else:
                 band = label["source"]
             counts[band] = counts.get(band, 0) + 1
+        today = datetime.now(self.zone).date()
         return {"rows": len(self.rows), "labels": dict(sorted(counts.items())), "model": self.version,
+                "last30Days": self.coverage(today - timedelta(days=29), today),
                 "trainingExamples": len(self.examples), "checkLabeled": len(self.check)}

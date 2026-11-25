@@ -232,9 +232,36 @@ def test_edits_in_wealthfolio_win_and_are_recorded(world):
     fake.rows["ann-0"]["eventId"] = "event-Joint"
     fake.rows["ben-0"]["eventId"] = None
     ws.refresh()
+    assert ws.sync(ws.rows, dry_run=True) == {"reconciled": 2, "set": 0, "cleared": 0}
     assert ws.sync(ws.rows)["reconciled"] == 2
     assert shown(fake, "ann-0") == "Joint" and fake.rows["ben-0"]["eventId"] is None
     assert {(e["activityId"], e["value"]) for e in ws.ledger.entries if e["source"] == "wealthfolio-ui"} == {("ann-0", "Joint"), ("ben-0", None)}
+
+
+def test_new_payer_default_cannot_replace_existing_beneficiary(world):
+    fake, ws = world
+    ws.sync(ws.rows)
+    ws.config["accounts"]["acct-ann"]["default"] = "Ben"
+    for dry_run in (True, False):
+        assert ws.sync(["ann-0"], dry_run=dry_run) == {"reconciled": 0, "set": 0, "cleared": 0, "conflicts": 1}
+        assert shown(fake, "ann-0") == "Ann"
+    ws.label("Joint", ids=["ann-0"])
+    assert shown(fake, "ann-0") == "Joint"
+
+
+def test_period_coverage_uses_visible_rows_and_separates_account_defaults_from_decisions(world):
+    from datetime import date
+    fake, ws = world
+    fake.rows["atm"].update(visibleSpendingAmount=75, currency="USD")
+    fake.rows["shared-coffee"].update(visibleSpendingAmount=-25, currency="USD")
+    fake.rows["ben-0"].update(visibleSpendingAmount=200, currency="USD")  # outside period
+    ws.refresh()
+    ws.label("Joint", ids=["shared-coffee"])
+    ws.sync(ws.rows)
+    coverage = ws.coverage(date(2026, 3, 1), date(2026, 3, 31))
+    assert coverage["visibleRows"] == 2 and coverage["hasCategory"]["rows"] == 0
+    assert coverage["hasSpenderEvent"]["rows"] == 2
+    assert coverage["matchesExplicitSpenderDecision"] == {"rows": 1, "shareOfGrossSpend": 0.25}
 
 
 def test_merchant_labels_cover_past_and_future_rows_and_undo(world):
@@ -275,12 +302,21 @@ def test_check_labels_are_blind_scored_and_never_trained_on(world):
     fake, ws = world
     check = ws.check_ids()
     assert len(check) == 2 and all(fake.rows[i]["accountId"] == "acct-shared" for i in check)
+    ws.config["accounts"]["acct-shared"] = {"default": "Ann"}
     ws.label("Joint", merchant="HARDWARE STORE")
+    blind = Labeler(ws).card(mode="check", skip=set(), key=check and f"#{check[0]}", order="impact")["card"]
+    assert blind["missing"]["spender"] == 1 and not blind["labeled"]
+    assert blind["rows"][0]["spender"] is None and blind["rows"][0]["source"] is None
     ws.label("Joint", ids=check, check=True)
     ws.train()
+    assert ws.view(check[0], blind=True)["spender"] == "Joint"
     assert not {i for i, *_ in ws.examples} & set(check)
     assert ws.evaluate()["checkSet"]["n"] == 2
     assert ws.queue("check") == []
+    ws.config["checkSize"] = 0  # the live sample no longer contains either reviewed row
+    ws.train()
+    assert not {i for i, *_ in ws.examples} & set(check)
+    assert ws.evaluate()["checkSet"]["n"] == 2
 
 
 def test_categories_use_native_rules_and_budget_groups(world):
