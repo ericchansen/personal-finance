@@ -64,7 +64,7 @@ services:
       SYNC_PING_URL: "${SYNC_PING_URL:-}"
     healthcheck:
       test: ["CMD", "python", "-m", "importers.simplefin.schedule", "--check"]
-      interval: 1h
+      interval: 5m
       timeout: 10s
       start_period: 10m
     logging: *logging
