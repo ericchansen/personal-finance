@@ -18,18 +18,27 @@ import sys
 from pathlib import Path
 
 # Files that must never be committed regardless of content.
+BINARY_DENIED_SUFFIXES = {
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".svg",
+    ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz",
+    ".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg",
+    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".mpeg", ".mpg",
+}
 DENIED_SUFFIXES = {
     ".csv", ".tsv", ".ofx", ".qfx", ".qbo", ".qif",
     ".xls", ".xlsx", ".xlsm", ".pdf",
     ".har", ".db", ".sqlite", ".sqlite3", ".dump",
     ".pem", ".key", ".p12",
-}
+} | BINARY_DENIED_SUFFIXES
 
 # Paths exempt from the extension denylist (synthetic fixtures only).
 ALLOWED_PATTERNS = (
     re.compile(r"(^|/)tests/fixtures/"),
     re.compile(r"\.example\.(csv|json|ofx)$"),
 )
+
+# The sole binary exception is a deliberately named documentation diagram.
+SAFE_IMAGE = re.compile(r"^docs/(?:.*/)?diagram-[^/]+\.png$", re.I)
 
 # Extensions worth scanning the contents of.
 TEXT_SUFFIXES = {
@@ -99,14 +108,18 @@ def scan(paths: list[Path]) -> list[str]:
     for path in paths:
         if not path.exists() or path.is_dir():
             continue
-        if is_allowed(path):
-            continue
-
         if path.suffix.lower() in DENIED_SUFFIXES:
+            if path.suffix.lower() == ".png" and SAFE_IMAGE.fullmatch(path.as_posix()):
+                continue
+            if path.suffix.lower() not in BINARY_DENIED_SUFFIXES and is_allowed(path):
+                continue
             problems.append(
                 f"{path}: '{path.suffix}' is a data/secret file type. "
                 f"Move it to the external data directory."
             )
+            continue
+
+        if is_allowed(path):
             continue
 
         if path.suffix.lower() not in TEXT_SUFFIXES:
