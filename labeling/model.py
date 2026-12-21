@@ -63,6 +63,8 @@ class NaiveBayes:
         raw posterior, which breaks ties left by rounding the calibrated value."""
         probs = self.raw(found)
         best = max(probs, key=probs.get)
+        if len(self.classes) == 1:
+            return best, 1.0, [], 1.0
         runner = max((c for c in self.classes if c != best), key=probs.get)
         lift = sorted(
             ((f, self._log_likelihood(best, f) - self._log_likelihood(runner, f), self.seen[best].get(f, 0))

@@ -650,6 +650,11 @@ def test_uninformative_features_and_reasons_are_dropped(world):
     assert [f for f, _, _ in model.predict(["w:EVERY", "w:ANN"])[2]] == ["w:ANN"]
 
 
+def test_single_spender_model_predicts_its_only_class():
+    model = nb.NaiveBayes(["Ann"]).fit([(["w:COFFEE"], "Ann", 1.0)])
+    assert model.predict(["w:COFFEE"]) == ("Ann", 1.0, [], 1.0)
+
+
 def test_the_labeled_banner_counts_only_hand_labels(world):
     fake, ws = world
     fake.add("ann-hardware", "ann", "HARDWARE STORE 0412", amount=8)
