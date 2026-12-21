@@ -49,8 +49,8 @@ the [read-only check](docs/runbooks/local-simplefin.md#check).
 
 Financial data is sensitive and this repository is public, so the boundary is strict:
 
-- **No data files, ever.** `.gitignore` denies `*.csv`, `*.ofx`, `*.qfx`, `*.xlsx`, `*.pdf`,
-  recordings, and database files by extension.
+- **No data files, ever.** `.gitignore` denies financial exports, images, archives, audio/video,
+  recordings, and database files by extension; the data guard blocks those formats even if force-added.
 - **A pre-commit hook** (`.githooks/pre-commit`) blocks data-shaped files and scans staged
   content for secrets and account-number patterns. Enable it with:
   ```sh

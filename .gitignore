@@ -24,7 +24,35 @@ captures/
 *.jpeg
 *.webp
 *.gif
+*.bmp
+*.tif
+*.tiff
+*.heic
+*.svg
 !docs/**/diagram-*.png
+
+# --- Archives and recordings (can contain financial exports or credentials) ---
+*.zip
+*.7z
+*.rar
+*.tar
+*.gz
+*.tgz
+*.bz2
+*.xz
+*.mp3
+*.m4a
+*.wav
+*.aac
+*.flac
+*.ogg
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.avi
+*.mpeg
+*.mpg
 
 # --- Databases and backups ---
 *.db

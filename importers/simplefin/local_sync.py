@@ -55,10 +55,21 @@ def read_accounts(payload: dict, *, balance_zone=timezone.utc) -> tuple[list[Sim
     seen = set()
     if not isinstance(payload.get("accounts"), list):
         raise ValueError("SimpleFIN response has no accounts array")
+    valid_accounts, balance_dates, errors = [], [], []
     for account in payload["accounts"]:
         if not account.get("id") or account["id"] in seen:
             raise ValueError("SimpleFIN account ID is missing or repeated")
         seen.add(account["id"])
+        try:
+            stamp = account["balance-date"]
+            if isinstance(stamp, bool) or int(stamp) <= 0:
+                raise ValueError
+            balance_date = datetime.fromtimestamp(int(stamp), balance_zone).date()
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            errors.append(
+                f"{account.get('name') or account['id']}: missing or invalid balance-date; account was skipped"
+            )
+            continue
         money(account["balance"])
         transactions = {}
         for txn in account.get("transactions", []):
@@ -76,11 +87,14 @@ def read_accounts(payload: dict, *, balance_zone=timezone.utc) -> tuple[list[Sim
             if txn["id"] in transactions and transactions[txn["id"]] != txn:
                 raise ValueError("SimpleFIN returned conflicting versions of one transaction")
             transactions[txn["id"]] = txn
-    accounts, errors = parse_accounts(payload)
+        valid_accounts.append(account)
+        balance_dates.append(balance_date)
+    accounts, parser_errors = parse_accounts({**payload, "accounts": valid_accounts})
     accounts = [
-        replace(account, balance_date=datetime.fromtimestamp(int(raw["balance-date"]), balance_zone).date())
-        for account, raw in zip(accounts, payload["accounts"])
+        replace(account, balance_date=balance_date)
+        for account, balance_date in zip(accounts, balance_dates)
     ]
+    errors.extend(parser_errors)
     errors.extend(str(error) for error in payload.get("errlist", []))
     return accounts, errors
 
@@ -865,11 +879,11 @@ def main(argv=None) -> int:
         previous = root / previous if previous else None
         if previous and previous.exists() and snapshot_path.stat().st_mtime < previous.stat().st_mtime:
             raise ValueError("snapshot is older than the last sync; use --dry-run to inspect it")
-    sources, warnings = read_accounts(payload, balance_zone=client.display_timezone())
+    sources, source_errors = read_accounts(payload, balance_zone=client.display_timezone())
     result = sync(client, sources, mapping, dry_run=args.dry_run, check=args.check)
     if args.check and (result["created"] or result["updated"]):
         result["errors"].append("Saved source requires real activity changes; preview and sync before declaring it reconciled")
-    result["warnings"] = warnings + result["warnings"]
+    result["errors"] = source_errors + result["errors"]
     # Relative to the data directory, so host and container runs agree.
     result["snapshotPath"] = (
         snapshot_path.relative_to(root).as_posix() if snapshot_path.is_relative_to(root) else str(snapshot_path)

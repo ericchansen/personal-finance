@@ -56,3 +56,29 @@ def test_all_scans_tracked_and_untracked_files_but_respects_ignored_paths(reposi
     )
     assert result.returncode == 0
     assert "3 file(s) clean" in result.stdout
+
+
+@pytest.mark.parametrize("filename", [
+    "image.png", "bundle.zip", "recording.mp4", "tests/fixtures/example.png",
+])
+def test_guard_blocks_sensitive_binaries_including_fixture_paths(repository, filename):
+    path = repository / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"synthetic binary fixture")
+    result = subprocess.run(
+        [sys.executable, str(GUARD), "--all"], cwd=repository,
+        capture_output=True, encoding="utf-8",
+    )
+    assert result.returncode == 1
+    assert path.name in result.stderr
+
+
+def test_guard_allows_explicit_documentation_diagram(repository):
+    path = repository / "docs" / "diagrams" / "diagram-architecture.png"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"synthetic diagram")
+    result = subprocess.run(
+        [sys.executable, str(GUARD), "--all"], cwd=repository,
+        capture_output=True, encoding="utf-8",
+    )
+    assert result.returncode == 0
