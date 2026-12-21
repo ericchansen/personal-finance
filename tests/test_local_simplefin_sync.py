@@ -258,6 +258,25 @@ def test_missing_source_currency_is_not_invented_as_usd(currency):
     assert any("units are unknown" in error for error in errors)
 
 
+@pytest.mark.parametrize("bad_date", [None, "not-a-date", 0, -1, 10**1000])
+def test_bad_balance_date_skips_only_that_account(bad_date):
+    payload = raw_payload()
+    invalid = {**payload["accounts"][0], "id": "bad-source", "name": "Invalid date account"}
+    if bad_date is None:
+        invalid.pop("balance-date")
+    else:
+        invalid["balance-date"] = bad_date
+    payload["accounts"].append(invalid)
+
+    accounts, errors = read_accounts(payload)
+
+    assert [account.id for account in accounts] == ["source"]
+    assert len(errors) == 1
+    assert "Invalid date account" in errors[0]
+    assert "balance-date" in errors[0]
+    assert "skipped" in errors[0]
+
+
 @pytest.mark.parametrize("pending", ["false", 1, None])
 def test_malformed_pending_flag_does_not_silently_drop_a_transaction(pending):
     payload = raw_payload()
