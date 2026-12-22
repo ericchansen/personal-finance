@@ -867,7 +867,19 @@ def test_dry_run_never_changes_native_app():
     assert client.writes == []
 
 
-def test_read_only_check_reuses_saved_source_without_fetching_or_writing_to_the_app(tmp_path, monkeypatch):
+def test_absent_mapped_source_fails_without_requiring_excluded_or_inactive_sources():
+    client = FakeClient()
+    client.list_accounts = lambda: [client.account, {**client.account, "id": "closed", "isActive": False, "isArchived": True}]
+    result = sync(client, [], {
+        "missing": {"wealthfolioAccountId": client.account["id"]},
+        "closed": {"wealthfolioAccountId": "closed"},
+        "ignored": {"action": "exclude"},
+    }, dry_run=True)
+    assert len(result["errors"]) == 1 and "absent" in result["errors"][0]
+    assert not client.writes
+
+
+def test_read_only_check_reuses_saved_source_without_fetching_or_writing_to_the_app(tmp_path, monkeypatch, capsys):
     import importers.simplefin.local_sync as module
     folder = tmp_path / "simplefin"
     folder.mkdir()
@@ -891,6 +903,46 @@ def test_read_only_check_reuses_saved_source_without_fetching_or_writing_to_the_
     assert client.writes == []
     preview = json.loads((folder / "local-preview.json").read_text())
     assert preview["created"] == preview["updated"] == 0
+    notices = ["Connection to Synthetic Credit Union may need attention. Auth Required",
+               "Connection to Synthetic Bank may need attention. The credentials entered do not match your credentials at this institution."]
+    payload["errors"] = notices
+    snapshot.write_text(json.dumps(payload))
+    assert module.main(["--data-dir", str(tmp_path), "--check"]) == 0
+    preview = json.loads((folder / "local-preview.json").read_text())
+    assert preview["institutionAuthWarningCount"] == 2 and not preview["errors"]
+    assert all(any(e in w and "sign-in in SimpleFIN" in w for w in preview["warnings"]) for e in notices)
+    assert any("balance is dated" in w for w in preview["warnings"])
+    out, err = capsys.readouterr()
+    assert "2 nonblocking institution sign-in" in err
+    assert all(name not in out + err for name in ("Synthetic Bank", "Synthetic Credit Union"))
+    from importers.simplefin import schedule
+    assert module.main(["--data-dir", str(tmp_path), "--snapshot", str(snapshot)]) == 0
+    assert schedule.healthy(tmp_path, datetime.now(ZONE))
+    client.writes.clear()  # subsequent checks must remain read-only
+
+    fatal = "synthetic provider connection expired"
+    payload["errors"] = [notices[0], fatal]
+    snapshot.write_text(json.dumps(payload))
+    assert module.main(["--data-dir", str(tmp_path), "--check"]) == 2
+    preview = json.loads((folder / "local-preview.json").read_text())
+    assert preview["errors"] == [fatal] and preview["institutionAuthWarningCount"] == 1
+    client.snapshot["cashBalances"]["USD"] = "90"
+    payload["errors"] = notices
+    snapshot.write_text(json.dumps(payload))
+    assert module.main(["--data-dir", str(tmp_path), "--check"]) == 2
+    preview = json.loads((folder / "local-preview.json").read_text())
+    assert len(preview["errors"]) == 1 and "did not settle" in preview["errors"][0]
+    assert preview["institutionAuthWarningCount"] == 2
+    assert client.writes == []
+
+
+@pytest.mark.parametrize("accounts, errors, reason", [
+    ([], ["Connection to Synthetic Bank may need attention. Auth Required"], "no accounts"),
+    (raw_payload()["accounts"], "Auth Required", "invalid errors list"),
+])
+def test_auth_text_does_not_make_an_unusable_response_usable(accounts, errors, reason):
+    with pytest.raises(ValueError, match=reason):
+        read_accounts({"accounts": accounts, "errors": errors})
 
 
 def test_source_description_correction_does_not_destroy_a_native_transfer_link():

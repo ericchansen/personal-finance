@@ -42,6 +42,11 @@ def test_healthy_requires_a_recent_error_free_sync(tmp_path):
     assert not schedule.healthy(tmp_path, now)
     last_sync(tmp_path, now)
     assert schedule.healthy(tmp_path, now)
+    write(tmp_path / "simplefin" / "local-sync-crashed", now + timedelta(hours=1), "")
+    assert not schedule.healthy(tmp_path, now + timedelta(hours=1))
+    last_sync(tmp_path, now + timedelta(hours=2))
+    assert schedule.healthy(tmp_path, now + timedelta(hours=2))
+    (tmp_path / "simplefin" / "local-sync-crashed").unlink()
     last_sync(tmp_path, now, errors=["synthetic error"])
     assert not schedule.healthy(tmp_path, now)
     last_sync(tmp_path, now - timedelta(hours=27))
@@ -139,7 +144,8 @@ def test_unreachable_wealthfolio_restarts_before_any_request(monkeypatch, tmp_pa
 
 def test_labels_new_rows_only_after_a_sync_that_did_not_crash(monkeypatch, tmp_path, calls):
     labeled = []
-    monkeypatch.setattr(schedule, "label", labeled.append)
+    write(tmp_path / "labels" / "config.json", at(9, 6))
+    monkeypatch.setattr(schedule, "label", lambda root: labeled.append(root) or 0)
     last_sync(tmp_path, at(9, 7))
     fake_run(monkeypatch, calls, 1)
     schedule.poll(tmp_path, at(10, 6, 5), SIX, None)
@@ -147,6 +153,29 @@ def test_labels_new_rows_only_after_a_sync_that_did_not_crash(monkeypatch, tmp_p
     fake_run(monkeypatch, calls, 0, lambda: last_sync(tmp_path, at(10, 7, 10)))
     schedule.poll(tmp_path, at(10, 7, 10), SIX, None)
     assert labeled == [tmp_path]
+
+
+def test_failed_label_retries_without_fetch_and_never_masks_import_errors(monkeypatch, tmp_path, calls):
+    now = at(10, 7)
+    write(tmp_path / "labels" / "config.json", now)
+    last_sync(tmp_path, at(9, 7))
+    fake_run(monkeypatch, calls, 2, lambda: last_sync(tmp_path, now, errors=["synthetic imbalance"]))
+    pings = []
+    monkeypatch.setattr(schedule, "ping", lambda url, code: pings.append(code))
+    monkeypatch.setattr(schedule, "label", lambda root: 3)
+    schedule.poll(tmp_path, now, SIX, None)
+    schedule.poll(tmp_path, now + timedelta(minutes=5), SIX, None)
+    assert calls == [[]] and pings == [3] and not schedule.healthy(tmp_path, now)
+    def succeed(root):
+        write(root / "labels" / "model.json", now + timedelta(hours=1))
+        return 0
+    monkeypatch.setattr(schedule, "label", succeed)
+    schedule.poll(tmp_path, now + timedelta(hours=1), SIX, None)
+    assert calls == [[]] and pings == [3, 2]
+    last_sync(tmp_path, now)
+    assert schedule.healthy(tmp_path, now + timedelta(hours=1))
+    last_sync(tmp_path, now + timedelta(hours=2))
+    assert not schedule.healthy(tmp_path, now + timedelta(hours=2))
 
 
 def test_labeling_does_nothing_until_configured(tmp_path, capsys):

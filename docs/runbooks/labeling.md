@@ -4,9 +4,62 @@
 type **Spender**. Need or want is the category's budget group (Personal and Giving count as
 Want). It never edits activity rows. After each daily sync, `python -m labeling apply` writes
 account defaults, merchant labels, and model guesses above the threshold. Edits made in
-Wealthfolio win.
+Wealthfolio win. An account default, named cardmember, or model guess can fill a blank but
+cannot replace a different existing spender: `apply --dry-run` counts these as `conflicts`
+for review. The payer is evidence, not proof of who benefited.
 
 ## Labeler
+
+### Finance review
+
+After the first real sync and label setup, install or update **Finance review** on the
+Windows Docker host from the checkout:
+
+```powershell
+pwsh deploy/install-review.ps1 -DataDir "<your-finance-data>"
+```
+
+The installer starts **only** the `review` Compose service and updates Start and desktop
+shortcuts. Open either shortcut; close old host-Python tabs when convenient. No host Python
+server, login item or scheduled task is installed. Closing the browser does not stop review.
+If Docker Desktop is off, the shortcut explains how to open it yourself. If only Wealthfolio
+is unavailable, the saved monitor still works and editing is paused.
+
+The service publishes only `http://127.0.0.1:8089` (`REVIEW_PORT` changes the port). Visiting
+the address without signing in reveals no private data. The local Docker launcher issues a
+one-use invitation valid for one minute. The browser exchanges it for a tab session, removes
+the fragment from history and keeps the session out of URLs. Reopen the shortcut after closing
+a tab, a service restart, or the 12-hour session limit. Do not share invitations. Service
+health measures review availability, **not** ledger freshness or reconciliation.
+
+Read the last actual import, expand warnings, or open **Review purchases** for up to five recent
+rows. Bank, posting account, masked ending and distinct transaction details precede the choices.
+The source is not proof of the beneficiary or the destination of a payment. Skip is read-only;
+saved suggestions are hints. Click to set a single choice, or undo that choice. Full spending
+labeler retains the existing keyboard workflow. Opening either view never applies labels.
+
+Only the existing labels and shared write-lock/maintenance directories are writable. Source
+snapshots, the mapping, the actual run report and the configured CSV/OFX inputs are read-only.
+There is no database, Docker socket, Compose secrets file or SimpleFIN credential mount.
+The installer writes the exact supplemental file binds to `<data>/review/compose.mounts.json`;
+rerun it after adding inputs or replacing a file bind by rename. The `review` profile keeps
+unconfigured stacks usable. An older sync worker still writes its crash marker under
+`simplefin`; a late/missed run remains visible, but its explicit crash marker becomes visible
+to the isolated review container after the next normal worker upgrade.
+
+On other Docker hosts, enable the same `review` profile after setup. Mount any configured
+`descriptionFiles`/`cardmembers` as read-only files at their `/finance`-relative paths using
+a private Compose override. Allow the review UID/GID (default `1000:1000`, configurable with
+`REVIEW_UID`/`REVIEW_GID`) to write labels and the shared lock. Keep the two writable directories
+accessible to the sync worker as well. On an existing root-owned lock directory, grant the
+review group write access on **that directory only** and use the sticky bit so it cannot
+remove another owner's files. Do not recursively change the data tree or grant world write.
+Use `docker compose ... up -d --no-deps --build review`,
+then open the invitation printed **locally** by `docker exec wealthfolio-review python -m labeling.service open`.
+No Docker daemon API or Docker socket is exposed to review; it calls only the fixed `wealthfolio:8088`
+peer on the existing Compose network, using the existing local API password and allowed loopback origin.
+
+### Canvas
 
 Ask the agent to open the **Spending labeler** canvas (`spending-labeler`, input
 `{"dataDir": "<your-finance-data>"}`). It writes through the API under the shared write lock,
@@ -41,7 +94,11 @@ check accounts, `deferMerchants` regexes that move merchants to the end of the q
 column, rename suggestions),
 `ledger.jsonl` (append-only reasons and history, including merchant names), `applied.json`, `model.json`,
 `eval-<version>.json`, and the local model's `llm-proposals.jsonl` and `llm-eval-<model>.json`.
-`python -m labeling status` summarizes them.
+`python -m labeling status` includes a rolling 30-day check on nonzero, date-filtered visible spending
+transactions (not all-time event totals). It reports category and spender event coverage by row and
+share of gross visible spending (absolute amounts, including refunds; not combined across currencies).
+Explicit matching decisions are separate from payer/account defaults. Coverage is not precision;
+use a blind household check set to assess whose spending the events really represent.
 
 ## Local-model categories
 
@@ -60,8 +117,10 @@ merchant, model, or prompt changes.
    whose rows all share one category (hand-set ones first) and fits a calibration. It scores accuracy,
    calibration, coverage, and precision on merchants held out from that fit, then writes
    `llm-eval-<model>.json` with the lowest threshold whose held-out precision is at least 0.95 on at least
-   30 hand-categorized merchants (or none). Rule-set categories are scored and reported but never
-   certify a threshold. Most of them came from another model's judgement, and the merchants still
+   30 labeler-confirmed merchants (or none). Wealthfolio also calls third-party API writes `manual`;
+   only a matching last row decision in the interactive labeler's ledger counts as human-confirmed.
+   Other manual/API assignments and rule-set categories are scored separately but never certify a
+   threshold; evaluations made before this provenance check cannot authorize writes. The merchants still
    uncategorized are the hard ones. So until enough merchants are categorized by hand, nothing is
    applied automatically.
 2. Run `python -m labeling llm` to propose categories for uncategorized merchants, largest dollars first
@@ -78,7 +137,8 @@ yet. The hint shows the model, its calibrated confidence, and its rationale.
 
 ## Threshold
 
-Label about 100 rows in the **Check set** tab, which shows shared-card rows without the guess
-and never trains on them. Then try `threshold` values in `config.json` with
+Label about 100 rows in the **Check set** tab by who benefited, not whose card was used.
+It hides existing labels, defaults, and predictions until you answer. Reviewed check rows
+never re-enter training, even when new imports rotate the sample. Then try `threshold` values in `config.json` with
 `python -m labeling apply --dry-run` and keep the lowest whose `checkSet.precisionAtThreshold` is at least 0.95. Until the check set has
 `minCheckLabels` (default 30) confident labels at that precision, no prediction is applied automatically.

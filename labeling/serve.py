@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import signal
 import threading
+from contextlib import nullcontext
 from collections import Counter
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-from importers.simplefin.wealthfolio_client import WealthfolioError
-from labeling.workspace import Locked, Workspace, write_lock
+from importers.simplefin.wealthfolio_client import WealthfolioClient, WealthfolioError
+from labeling import monitor, quick
+from labeling.workspace import Locked, Workspace, connect, write_lock
 
 PAGE = Path(__file__).with_name("labeler.html")
 HOLDER = "labeling canvas"
@@ -25,13 +27,9 @@ class Labeler:
         self.version = 0  # bumps on every write, so open pages can tell their card is stale
         self._summary: dict = {}
         self.notice = ""
-        try:
-            result = self.write(lambda: self.ws.sync(self.ws.rows))
-            self.notice = f"Synced: {result['set']} set, {result['cleared']} cleared, {result['reconciled']} edits found in Wealthfolio"
-        except Locked as exc:
-            self.notice = f"Wealthfolio is locked by another writer; labels are read-only until it is released ({exc})"
+        self.quick_action = None
 
-    def write(self, change):
+    def write(self, change, *, all_rows=True):
         """Change Wealthfolio under the shared lock, then let the retrained model catch up."""
         with write_lock(self.ws.data_dir, HOLDER):
             self.ws.ensure_fresh()
@@ -40,8 +38,9 @@ class Labeler:
                 self.backed_up = True
             try:
                 result = change()
-                self.ws.train()
-                self.ws.sync(self.ws.rows)
+                if all_rows:
+                    self.ws.train()
+                    self.ws.sync(self.ws.rows)
             finally:
                 self.ws.mark_fresh()
                 self.version += 1
@@ -186,6 +185,30 @@ class Labeler:
 
     def handle(self, method: str, path: str, query: dict, body: dict):
         ws = self.ws
+        if path == "/api/quick" and method == "GET":
+            ws.load()
+            return quick.view(ws, query.get("skip", "").split("\n"), query["only"].split("\n") if "only" in query else None)
+        if path == "/api/quick" and method == "POST":
+            def choose():
+                quick.change(ws, body)
+                entry, = ws.ledger.last_action(ws.by)
+                self.quick_action = entry["action"]
+                return {"action": self.quick_action}
+            return self.write(choose, all_rows=False)
+        if path == "/api/quick/undo" and method == "POST":
+            def undo():
+                entries = ws.ledger.last_action(ws.by)
+                if not self.quick_action or body.get("action") != self.quick_action or len(entries) != 1 or entries[0]["action"] != self.quick_action:
+                    raise ValueError("A newer decision exists. Nothing was undone.")
+                e = entries[0]
+                i = e["activityId"]
+                if i not in ws.refetch([i]) or (ws.shown(i) != e["value"] if e["field"] == "spender"
+                                                else ws.rows[i]["categoryIds"] != [e["value"]] or ws.rows[i]["splits"]):
+                    raise ValueError("This decision has changed. Nothing was undone.")
+                result = ws.undo(exact_row=True)
+                self.quick_action = None
+                return result
+            return self.write(undo, all_rows=False)
         if path == "/api/config":
             return {"spenders": ws.config["spenders"], "threshold": ws.threshold, "model": ws.version}
         if path == "/api/version":
@@ -239,10 +262,16 @@ class Labeler:
         return result
 
 
-def make_server(workspace: Workspace, port: int = 0) -> HTTPServer:
-    app = Labeler(workspace)
+def make_server(workspace: Workspace | None = None, port: int = 0, *, data_dir=None,
+                base_url="http://127.0.0.1:8088", sessions=None, publish=False) -> HTTPServer:
+    if publish and not sessions:
+        raise ValueError("Non-loopback review requires authenticated sessions")
+    app = Labeler(workspace) if workspace else None
+    root = workspace.data_dir if workspace else data_dir
+    serialized = threading.Lock() if sessions else nullcontext()
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = 15 if sessions else None
         def log_message(self, *args):
             pass
 
@@ -252,26 +281,75 @@ def make_server(workspace: Workspace, port: int = 0) -> HTTPServer:
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if sessions:
+                self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                                 "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
             self.end_headers()
             self.wfile.write(data)
 
         def _route(self, method: str):
-            # Only this page may drive the API: block DNS rebinding and cross-site form posts.
-            if self.headers.get("Host") != f"127.0.0.1:{self.server.server_address[1]}":
+            host = f"127.0.0.1:{self.server.server_port}"
+            if self.headers.get("Host") != host:
                 return self._send(403, {"error": "unexpected Host"})
+            origin = self.headers.get("Origin")
+            if (origin is not None or (sessions and method == "POST")) and origin != "http://" + host:
+                return self._send(403, {"error": "unexpected Origin"})
             if method == "POST" and self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 return self._send(415, {"error": "JSON only"})
             url = urllib.parse.urlsplit(self.path)
-            if url.path == "/api/shutdown" and method == "POST":
+            if url.path == "/healthz" and method == "GET":
+                return self._send(200, {"ready": True})
+            if url.path == "/api/shutdown" and method == "POST" and not sessions:
                 # Requests are served one at a time, so any write in flight has finished and released the lock.
                 self._send(200, {})
                 return threading.Thread(target=self.server.shutdown, daemon=True).start()
             if url.path == "/":
+                return self._send(200, PAGE.with_name("home.html").read_bytes(), "text/html; charset=utf-8")
+            if url.path == "/labeler":
                 return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+            if url.path == "/session.js" and method == "GET":
+                return self._send(200, PAGE.with_name("session.js").read_bytes(), "text/javascript; charset=utf-8")
+            if not url.path.startswith("/api/") or url.path == "/api/shutdown":
+                return self._send(404, {"error": "Not found"})
+            with serialized:
+                if sessions:
+                    scheme, _, key = self.headers.get("Authorization", "").partition(" ")
+                    if url.path == "/api/unlock" and method == "POST" and scheme == "Bearer":
+                        token = sessions.exchange(key)
+                        if token:
+                            return self._send(200, {"token": token})
+                        return self._send(403, {"error": "Invitation expired. Reopen Finance review from Start."})
+                    if scheme != "Bearer" or not sessions.accepts(key):
+                        return self._send(403, {"error": "Open Finance review from Start or the desktop to sign in."})
+                return self._api(method, url)
+
+        def _api(self, method, url):
+            nonlocal app
             query = dict(urllib.parse.parse_qsl(url.query))
-            length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length) or b"{}") if method == "POST" else {}
             try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if not 0 <= length <= 1024 * 1024:
+                    return self._send(413, {"error": "Request too large"})
+                body = json.loads(self.rfile.read(length) or b"{}") if method == "POST" else {}
+                if url.path == "/api/monitor" and method == "GET":
+                    try:
+                        WealthfolioClient(base_url, timeout=1.5, compose=bool(sessions)).get("/healthz")
+                        online = True
+                    except (OSError, WealthfolioError):
+                        online = False
+                    return self._send(200, {**monitor.status(root), "online": online})
+                if app is None:
+                    if not (root / "labels" / "config.json").is_file():
+                        return self._send(503, {"error": "Spending review has not been configured on this PC."})
+                    ws = Workspace(root, connect(root, base_url, compose=bool(sessions)), by="labeling serve",
+                                   require_inputs=bool(sessions))
+                    if not ws.config.get("events"):
+                        return self._send(503, {"error": "Spender choices are not configured."})
+                    app = Labeler(ws)
+                if sessions and method == "POST":
+                    app.ws.client.get("/healthz")  # do not start a label decision against an offline ledger
                 self._send(200, app.handle(method, url.path, query, body))
             except Locked as exc:
                 self._send(423, {"error": f"Wealthfolio is locked by another writer: {exc}"})
@@ -279,6 +357,8 @@ def make_server(workspace: Workspace, port: int = 0) -> HTTPServer:
                 self._send(404, {"error": f"unknown {exc}"})
             except (WealthfolioError, ValueError) as exc:
                 self._send(400, {"error": str(exc)})
+            except OSError:
+                self._send(503, {"error": "The local data or Wealthfolio connection is unavailable. Refresh to try again."})
 
         def do_GET(self):
             self._route("GET")
@@ -286,16 +366,24 @@ def make_server(workspace: Workspace, port: int = 0) -> HTTPServer:
         def do_POST(self):
             self._route("POST")
 
-    return HTTPServer(("127.0.0.1", port), Handler)
+    class ServiceServer(ThreadingHTTPServer):
+        daemon_threads = False  # let an in-flight write finish under its lock
+
+        def handle_error(self, request, client_address):
+            print("Review request failed.", flush=True)  # never log private request data
+
+    address = ("0.0.0.0" if publish else "127.0.0.1", port)
+    return (ServiceServer if sessions else HTTPServer)(address, Handler)
 
 
-def serve(workspace: Workspace, port: int = 0) -> None:
-    server = make_server(workspace, port)
+def serve(data_dir: Path, base_url: str, port: int = 0, *, sessions=None) -> None:
+    server = make_server(port=port, data_dir=data_dir, base_url=base_url, sessions=sessions, publish=bool(sessions))
 
     def stop(*_):
         raise SystemExit(0)  # unwinds a write in progress, which releases the lock
     for name in ("SIGTERM", "SIGBREAK"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), stop)
-    print(f"http://127.0.0.1:{server.server_address[1]}/", flush=True)
-    server.serve_forever()
+    with server:
+        print(f"http://127.0.0.1:{server.server_port}/", flush=True)
+        server.serve_forever()

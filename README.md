@@ -12,7 +12,7 @@ locally in Docker, and one small daily job syncs [SimpleFIN](https://www.simplef
 Wealthfolio, consumed **unforked** as an upstream image, owns the ledger, net worth, cash
 flow, spending categories, budgets, and charts. This repository only feeds it.
 
-`compose.yml` runs two containers: pinned Wealthfolio, and a `sync` container that runs
+`compose.yml` runs pinned Wealthfolio and a `sync` container that runs
 `importers/simplefin/local_sync.py` once a day. The sync fetches 45 days of SimpleFIN data and
 updates the app through its local API: posted transactions, cash and card balances, investment
 positions, and liability values. Replays are no-ops, and it never invents income or spending to
@@ -20,8 +20,10 @@ force a balance. Wealthfolio's own rules categorize new activity. Every secret a
 in one private directory, so the stack is reproducible from a checkout plus that directory. See
 the [runbook](docs/runbooks/local-simplefin.md).
 
-After each sync, `labeling` tags whose spending each row is; see the
-[labeling runbook](docs/runbooks/labeling.md).
+After each sync, `labeling` tags whose spending each row is. The optional persistent
+`review` service uses the same application image to display the last completed update and
+review spending. It does not import transactions or run model jobs. See the
+[Finance review setup and operating guide](docs/runbooks/labeling.md#finance-review).
 
 ## Quick start
 
