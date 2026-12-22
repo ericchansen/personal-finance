@@ -61,6 +61,7 @@
 </head>
 <body>
 <header>
+  <a href="/" class="link">Finance review</a>
   <nav><button data-mode="queue">Queue</button><button data-mode="predictions">Predictions</button><button data-mode="audit">Audit</button><button data-mode="rules">Rules</button><button data-mode="check">Check set</button></nav>
   <select id="order" title="Queue order (O)"></select>
   <span id="counts" class="muted"></span>
@@ -99,6 +100,7 @@
 <input id="note" class="modal hidden" placeholder="One-line note for the next label; Enter to keep, Esc to cancel">
 <div id="picker" class="modal hidden"><input id="p-q" placeholder="Type to filter; Enter to choose, Esc to cancel"><span id="p-hint" class="muted"></span><ul id="p-list"></ul></div>
 <footer class="muted" id="keys"></footer>
+<script src="/session.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const money = (n) => n.toLocaleString(undefined, { style: "currency", currency: "USD" });
@@ -119,7 +121,11 @@ function missingText() {
 let seen = -1, config, mode = "queue", card = null, cur = 0, skip = [], note = "", categories = [], picker = null, audit = [], auditCur = 0;
 
 async function api(path, body) {
-  const res = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const headers = {};
+  const token = await financeAccess;
+  if (token) headers.Authorization = "Bearer " + token;
+  if (body) headers["Content-Type"] = "application/json";
+  const res = await fetch(path, { headers, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;

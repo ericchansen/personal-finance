@@ -53,6 +53,17 @@ class FakeWealthfolio:
         return ZoneInfo("America/Chicago")
 
     def get(self, path):
+        if path.startswith("/spending/cash-activities?"):
+            from datetime import datetime
+            from urllib.parse import parse_qs
+            q = parse_qs(path.partition("?")[2])
+            def within(row):
+                date = datetime.fromisoformat(row["activityDate"])
+                return (not q.get("startDate") or date >= datetime.fromisoformat(q["startDate"][0])) and (
+                    not q.get("endDate") or date <= datetime.fromisoformat(q["endDate"][0]))
+            return copy.deepcopy([r for r in self.rows.values()
+                                  if (not q.get("accountIds") or r["accountId"] in q["accountIds"])
+                                  and within(r)])
         return {
             "/taxonomies/spending_categories": {"categories": CATEGORIES},
             "/spending/budget": {"state": {"groups": GROUPS, "groupAssignments": ASSIGNMENTS}},
@@ -370,7 +381,7 @@ def test_issuer_file_cardmembers_label_shared_card_rows(tmp_path, world):
 def test_canvas_api_labels_audits_and_backs_up_once(world):
     fake, ws = world
     app = Labeler(ws)
-    assert fake.backups == 1 and "Synced" in app.notice
+    assert fake.backups == 0 and not app.notice  # opening the labeler never writes to the app
     card = app.handle("GET", "/api/card", {}, {})["card"]
     assert card["merchant"] == "HARDWARE STORE" and card["rows"][0]["guess"]["value"] in ws.spenders
     app.handle("POST", "/api/label", {}, {"value": "Ben", "ids": [card["rows"][0]["id"]]})

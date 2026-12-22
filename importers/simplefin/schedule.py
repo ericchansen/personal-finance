@@ -43,13 +43,19 @@ def due(now: datetime, last: datetime | None, at: time) -> bool:
     return last is None or last < start
 
 
+def crash_marker(data_dir: Path) -> Path:
+    """Keep retrying a pre-upgrade failure; new markers are visible on the shared maintenance mount."""
+    legacy = data_dir / "simplefin" / "local-sync-crashed"
+    return legacy if legacy.exists() else data_dir / "maintenance" / "local-sync-crashed"
+
+
 def healthy(data_dir: Path, now: datetime) -> bool:
     """A recent, error-free sync; used as the container healthcheck."""
     path = data_dir / "simplefin" / "local-last-sync.json"
     if not path.exists():
         return False
     last = path.stat().st_mtime
-    crashed = path.with_name("local-sync-crashed")
+    crashed = crash_marker(data_dir)
     if now.timestamp() - last > STALE.total_seconds() or (crashed.exists() and crashed.stat().st_mtime >= last):
         return False
     return not (json.loads(path.read_text(encoding="utf-8"))["errors"] or labels_due(data_dir, last))
@@ -119,8 +125,8 @@ def apply_labels(data_dir: Path, now: datetime) -> int:
 
 def poll(data_dir: Path, now: datetime, at: time, url: str | None) -> None:
     last = mtime(data_dir / "simplefin" / "local-last-sync.json", now.tzinfo)
-    crash_marker = data_dir / "simplefin" / "local-sync-crashed"
-    crashed = mtime(crash_marker, now.tzinfo)
+    marker = crash_marker(data_dir)
+    crashed = mtime(marker, now.tzinfo)
     if last is None or (crashed and now - crashed < RETRY):
         return
     if not due(now, last, at):
@@ -143,10 +149,11 @@ def poll(data_dir: Path, now: datetime, at: time, url: str | None) -> None:
         raise SystemExit(1)
     code = run_once(data_dir, extra)
     if code == 1:
-        crash_marker.touch()
-        os.utime(crash_marker, (now.timestamp(), now.timestamp()))
+        marker.parent.mkdir(exist_ok=True)
+        marker.touch()
+        os.utime(marker, (now.timestamp(), now.timestamp()))
     else:
-        crash_marker.unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
         code = max(code, apply_labels(data_dir, now))
     ping(url, code)
 

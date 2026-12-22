@@ -973,6 +973,18 @@ def test_spender_labels_use_native_events_rules_and_backups(wealthfolio, tmp_pat
     }), encoding="utf-8")
     ws = Workspace(tmp_path, client, by="integration")
     setup(ws)
+    from labeling.serve import Labeler
+    app = Labeler(ws)
+    def quick_row():
+        return next(r for r in app.handle("GET", "/api/quick", {}, {})["rows"] if r["id"] == coffee)
+    for field, value in (("spender", "Ben"), ("category", "cat_food")):
+        row = quick_row()
+        choice = app.handle("POST", "/api/quick", {}, {"id": coffee, "state": row["state"], "field": field, "value": value})
+        applied = quick_row()
+        assert applied["spender"] == "Ben" if field == "spender" else applied["categories"] == ["cat_food"]
+        app.handle("POST", "/api/quick/undo", {}, choice)
+        restored = quick_row()
+        assert (restored["spender"], restored["categories"]) == (row["spender"], row["categories"])
     events = {e["name"]: e for e in client.get("/spending/events")}
     assert events["Joint"]["endDate"].startswith("2099-12-31")
     ws.label("Joint", merchant="HARDWARE STORE")
