@@ -28,7 +28,7 @@ reimplement any of that. Prefer Wealthfolio's own features (for example its spen
 over new code here.
 
 ```
-compose.yml, Dockerfile  Wealthfolio plus the sync container
+compose.yml, Dockerfile  Wealthfolio plus sync and optional finance review (one application image)
 deploy/init-env.ps1      Creates the private compose.env
 importers/simplefin/     SimpleFIN client, setup CLI, local sync, and daily scheduler
 labeling/                Spender labels and the labeler canvas backend

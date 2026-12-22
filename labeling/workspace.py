@@ -130,7 +130,14 @@ def write_lock(data_dir: Path, holder: str):
             pass
 
 
-def connect(data_dir: Path, base_url: str) -> WealthfolioClient:
+def check_inputs(root, config):
+    for entry in config.get("descriptionFiles", []) + config.get("cardmembers", []):
+        path = (root / entry["file"]).resolve()
+        if not path.is_relative_to(root.resolve()) or not path.is_file() or not os.access(path, os.R_OK):
+            raise ValueError("A configured review input is not readable. Update the private review mounts and reopen.")
+
+
+def connect(data_dir: Path, base_url: str, *, compose=False) -> WealthfolioClient:
     password = os.environ.get("WEALTHFOLIO_PASSWORD")
     env = data_dir / "compose.env"
     if not password and env.exists():
@@ -139,7 +146,7 @@ def connect(data_dir: Path, base_url: str) -> WealthfolioClient:
                 password = line.split("=", 1)[1].strip().strip("\"'")
     if not password:
         raise ValueError("set WEALTHFOLIO_PASSWORD or keep it in <data>/compose.env")
-    client = WealthfolioClient(base_url)
+    client = WealthfolioClient(base_url, compose=compose)
     client.login(password)
     return client
 
@@ -164,12 +171,12 @@ def ofx_cardmembers(path: Path, patterns: dict[str, str]) -> list[tuple[str, flo
 
 
 class Workspace:
-    def __init__(self, data_dir: Path, client, by: str):
+    def __init__(self, data_dir: Path, client, by: str, *, require_inputs=False):
         self.data_dir = data_dir
         self.dir = data_dir / "labels"
         self.client = client
         self.by = by
-        self.raw = raw_index(data_dir)
+        self.require_inputs = require_inputs
         self.zone = client.display_timezone()
         self.load()
 
@@ -181,7 +188,14 @@ class Workspace:
 
     def load(self) -> None:
         """Read the private config, ledger, and Wealthfolio rows, then retrain."""
+        last = self.data_dir / "simplefin" / "local-last-sync.json"
+        stamp = last.stat().st_mtime_ns if last.is_file() else None
+        if not hasattr(self, "raw") or stamp != self.raw_as_of:
+            self.raw, self.source_accounts = raw_index(self.data_dir)
+            self.raw_as_of = stamp
         self.config = json.loads((self.dir / "config.json").read_text(encoding="utf-8"))
+        if self.require_inputs:
+            check_inputs(self.data_dir, self.config)
         self.spenders: list[str] = list(self.config["spenders"].values())
         self.threshold = float(self.config.get("threshold", 0.9))
         self.descriptions, self.export_names = self._exports()
@@ -199,16 +213,22 @@ class Workspace:
     def mark_fresh(self) -> None:
         self.loaded = self._stamp()
 
-    def refetch(self, ids) -> None:
+    def refetch(self, ids) -> set[str]:
         """Re-read these rows' current event and categories, so recent UI edits are seen."""
         wanted = set(ids)
+        found = set()
         for row in spending_rows(self.client):
             if row["id"] in wanted and row["id"] in self.rows:
                 current = self.rows[row["id"]]
+                found.add(row["id"])
+                current.update({k: row[k] for k in ("accountId", "updatedAt", "activityDate", "amount", "visibleSpendingAmount", "currency") if k in row})
+                current["sourceNotes"] = row.get("notes") or ""
+                current["notes"] = current["sourceNotes"] or self.descriptions.get(row.get("idempotencyKey") or "")
                 current["eventId"] = row.get("eventId")
                 current["categoryIds"] = self._categories(row)
                 current["assignments"], current["splits"] = row["assignments"], row["splits"]
                 self.features[row["id"]] = self._row_features(row["id"])
+        return found
 
     def signature(self) -> int:
         """Changes whenever anything the labeler shows or decides from changes."""
@@ -451,7 +471,8 @@ class Workspace:
         mine = [e for e in entries if e["source"] == entry["source"]]
         return bool(mine) and all(mine[-1].get(k) == entry.get(k) for k in ("value", "note", "check"))
 
-    def label(self, value: str | None, *, ids=(), merchant: str = "", note: str = "", check: bool = False) -> dict:
+    def label(self, value: str | None, *, ids=(), merchant: str = "", note: str = "", check: bool = False,
+              remember_event: bool = False) -> dict:
         action = uuid.uuid4().hex[:12]
         base = {"field": FIELD, "value": value, "by": self.by, "action": action, **({"note": note} if note else {})}
         if merchant:
@@ -461,7 +482,8 @@ class Workspace:
             entries = [entry for entry in ({**base, "merchant": key, "source": "merchant"} for key in keys)
                        if not self.repeats(self.ledger.by_merchant.get((FIELD, entry["merchant"]), []), entry)]
         else:
-            entries = [entry for entry in ({**base, "activityId": i, "source": "user", **({"check": True} if check else {})} for i in ids)
+            entries = [entry for entry in ({**base, "activityId": i, "source": "user", **({"check": True} if check else {}),
+                                            **({"previousEvent": self.rows[i].get("eventId")} if remember_event else {})} for i in ids)
                        if not self.repeats(self.ledger.by_activity.get((FIELD, entry["activityId"]), []), entry)]
         self.ledger.append(entries)
         return {**self.sync(ids), "recorded": len(entries)}
@@ -595,7 +617,7 @@ class Workspace:
         self.train()
         return self.sync(ids)
 
-    def undo(self) -> dict:
+    def undo(self, *, exact_row=False) -> dict:
         entries = self.ledger.last_action(self.by)
         if not entries:
             return {"undone": 0}
@@ -606,6 +628,14 @@ class Workspace:
             touched |= set(entry.get("previous", {})) | ({entry["activityId"]} if entry.get("activityId") else set())
         self.refetch(touched & set(self.rows))
         for entry in entries:
+            if exact_row and entry["field"] == FIELD:
+                i = entry["activityId"]
+                if self.shown(i) != entry["value"]:
+                    raise ValueError("This spender changed. Nothing was undone.")
+                self.client.put(f"/spending/cash-activities/{i}/event", {"eventId": entry["previousEvent"]})
+                self.rows[i]["eventId"] = entry["previousEvent"]
+                self.applied[i] = self.shown(i)
+                self._save_applied()
             if entry["field"] == "rule-removed":
                 self.client.post("/spending/rules/upsert", {k: entry["previousRule"].get(k) for k in RULE_FIELDS})
             if entry["field"] == "category":
@@ -626,7 +656,8 @@ class Workspace:
         if any(e["field"] == "category" for e in entries):
             self.refetch(touched & set(self.rows))
         self.train()
-        self.sync(touched & set(self.rows))
+        if not exact_row:
+            self.sync(touched & set(self.rows))
         return {"undone": len(entries)}
 
     # --- Views ---------------------------------------------------------------------------

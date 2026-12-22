@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Finance review</title>
+<style>
+:root{color-scheme:light dark;--paper:#fbfaf7;--ink:#232922;--dim:#556052;--accent:#245d43;--wash:#e9eee7;--line:#acb5a8;--warn:#835217}
+@media(prefers-color-scheme:dark){:root{--paper:#1c211e;--ink:#e7ece5;--dim:#b3beb1;--accent:#97d4ac;--wash:#2b362e;--line:#697c6c;--warn:#f2bd78}}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:24px clamp(16px,4vw,36px)}header,.actions,.options{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{justify-content:space-between}h1,h2,h3,p{margin:0}h1{font-size:1.65rem;letter-spacing:-.03em}h2{font-size:1.18rem;line-height:1.3}
+section{margin-top:22px}small,.muted{color:var(--dim)}.muted{margin:3px 0 8px}#connection{font-size:.87rem;color:var(--dim)}
+#diagnostics{margin-top:8px}details{margin:4px 0}summary{cursor:pointer;color:var(--ink)}details small{display:block;color:var(--dim);margin-left:17px}
+ul{margin:4px 0 8px;padding-left:34px}button,select{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:5px 10px}
+button,summary,a,select{cursor:pointer}button:enabled:hover,select:hover{background:var(--wash)}button:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+button:disabled{opacity:.55;cursor:default}.primary,.primary:enabled:hover{color:var(--paper);background:var(--accent);border-color:var(--accent)}
+.link,a{border:0;background:transparent;color:var(--accent);padding:4px 1px;text-decoration:underline;text-underline-offset:3px}.actions{gap:12px}
+fieldset{border:0;padding:0;margin:12px 0}legend{padding:0;margin-bottom:5px;font-weight:600}.options{gap:6px}select{max-width:100%}#message{color:var(--warn);margin-top:6px}
+#purchase{margin-top:9px}#purchase h3{font-size:1.45rem;overflow-wrap:anywhere}#purchase p{overflow-wrap:anywhere}.meta{font-variant-numeric:tabular-nums}
+#reviewhead{justify-content:space-between}#session{margin-top:12px}#detailslink{margin-top:16px;display:inline-block}
+.evidence{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 12px;margin:8px 0 12px}.evidence dt{color:var(--dim)}.evidence dd{margin:0;overflow-wrap:anywhere}
+.evidence dd.account{font-weight:600}.provenance{margin-left:7px}
+</style></head>
+<body><main>
+<header><h1>Finance review</h1><span id="connection">Checking Wealthfolio…</span></header>
+<section aria-labelledby="schedule"><header><h2 id="schedule">Reading the last update…</h2><button class="link" id="refresh">Refresh status</button></header>
+<p id="last" class="muted meta"></p><div id="diagnostics"></div></section>
+<section aria-labelledby="review"><header id="reviewhead"><h2 id="review">Recent purchases</h2><small id="position"></small></header>
+<p class="muted" id="intro">Review up to five purchases from the last 30 days.</p>
+<button id="start" class="primary" disabled>Review purchases</button>
+<div id="purchase" hidden></div>
+<div class="actions" id="session"><button id="skip" hidden>Not sure · skip</button><button id="undo" class="link" hidden>Undo last choice</button></div>
+<p id="message" role="status" aria-live="polite"></p>
+<a href="/labeler" id="detailslink" hidden>Full spending labeler</a></section>
+</main><script src="/session.js"></script><script>
+const $=id=>document.getElementById(id);
+function node(tag,text){const n=document.createElement(tag);if(text!=null)n.textContent=text;return n}
+function button(text,action){const b=node("button",text);b.onclick=action;return b}
+let online=false,busy=false,batch=[],cards=[],at=0,handled=[],skipped=[],undoId=null,undoRow=null,started=false;
+async function api(url,body){const token=await financeAccess,headers=token?{Authorization:"Bearer "+token}:{};if(body)headers["Content-Type"]="application/json";
+  const r=await fetch(url,{headers,...(body?{method:"POST",body:JSON.stringify(body)}:{})});const data=await r.json();if(!r.ok)throw Error(data.error||"Could not complete the request.");return data}
+function message(text){$("message").textContent=text}
+function controls(){for(const b of document.querySelectorAll("#purchase button,#purchase select,#start,#skip,#undo"))b.disabled=busy||!online;
+  $("start").hidden=started;$("skip").hidden=!started||!cards[at];$("undo").hidden=!undoId;$("detailslink").hidden=!online}
+async function status(){try{const s=await api("/api/monitor");online=s.online;$("schedule").textContent=s.schedule;
+  $("connection").textContent=online?"Wealthfolio online":"Wealthfolio offline · saved status";
+  let age=s.ageMinutes<60?`${s.ageMinutes} min`:s.ageMinutes<1440?`${Math.floor(s.ageMinutes/60)} hr`:`${Math.floor(s.ageMinutes/1440)} days`;
+  $("last").textContent=s.lastRun?`Last completed ${new Date(s.lastRun).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"})} · ${age} ago${s.staleRun?" · over 26 hours old":""}`:"No last-run time is available.";
+  const items=s.issues.map(([title,detail,list])=>{const d=node("details");d.append(node("summary",`${title}${list?.length?` (${list.length})`:""}`),node("small",detail));if(list?.length){const ul=node("ul");for(const item of list)ul.append(node("li",item));d.append(ul)}return d});
+  $("diagnostics").replaceChildren(...items);if(!online){$("intro").textContent="Review is paused. The saved update is available; refresh when Wealthfolio is back."}
+  else $("intro").textContent=started?"Only the choice you click is saved.":"Review up to five purchases from the last 30 days.";controls()
+}catch(e){online=false;$("connection").textContent="Status unavailable";$("schedule").textContent="Could not read the saved run";$("last").textContent=e.message+" · Reopen Finance review from Start to reconnect.";$("diagnostics").replaceChildren();controls()}}
+function query(only){const p=new URLSearchParams();if(only)p.set("only",only.join("\n"));else if(skipped.length||handled.length)p.set("skip",[...skipped,...handled].join("\n"));return "/api/quick?"+p}
+let setup;
+function render(){const row=cards[at],p=$("purchase");p.replaceChildren();p.hidden=!row;controls();
+  if(!row){started=false;$("position").textContent="";$("start").textContent="Review next purchases";$("intro").textContent="No more purchases in this batch.";controls();return}
+  $("intro").textContent="Only the choice you click is saved.";$("position").textContent=`${batch.indexOf(row.id)+1} of ${batch.length}`;
+  const amount=new Intl.NumberFormat(undefined,{style:"currency",currency:row.currency}).format(row.amount);
+  p.append(node("h3",row.merchant),node("small",`${row.kind} · ${amount} · Posted ${row.date}`));
+  const dl=node("dl");dl.className="evidence";
+  function fact(label,value,cls){if(!value)return;const dd=node("dd",value);if(cls)dd.className=cls;dl.append(node("dt",label),dd)}
+  function accountLine(a){const name=a.name||"",type=a.type||"";return [name,type&&!name.toLowerCase().includes(type.toLowerCase())?type:"",a.ending?"•••• "+a.ending:""].filter(Boolean).join(" · ")||"Account not reported"}
+  fact("Bank",row.account.institution||"Not reported");
+  fact("Posted to",accountLine(row.account),"account");
+  if(row.counterpart)fact(row.counterpartLabel,[row.counterpart.institution,accountLine(row.counterpart)].filter(Boolean).join(" · "));
+  else if(row.unlinkedPayment)fact("Destination","No linked account");
+  if(row.cardmember)fact("Cardmember",`${row.cardmember} (payer, not beneficiary)`);
+  for(const [label,value] of row.details)fact(label,value);p.append(dl);
+  const who=node("fieldset");who.append(node("legend","Who was this for?"));
+  if(row.chooseSpender){if(row.suggestedSpender)who.append(node("small",`Suggestion: ${row.suggestedSpender} · not confirmed`));const options=node("div");options.className="options";
+    for(const value of setup.spenders)options.append(button(value,()=>save("spender",value)));who.append(options)}
+  else{who.append(node("span",row.spender||"Left unassigned by an existing decision"));if(row.spenderBy){const by=node("small",row.spenderBy);by.className="provenance";who.append(by)}}p.append(who);
+  const cat=node("fieldset");cat.append(node("legend","Category"));const current=row.categories.map(i=>setup.categories[i]||"Unknown category").join(", ");
+  if(current)cat.append(node("p",current));if(row.chooseCategory){const options=node("div");options.className="options";
+    if(row.suggestedCategory&&setup.categories[row.suggestedCategory])options.append(button("Use "+setup.categories[row.suggestedCategory],()=>save("category",row.suggestedCategory)));
+    const sel=node("select");sel.setAttribute("aria-label","Choose category");sel.add(new Option(current?"Change category…":"Choose category…",""));
+    for(const [id,name] of Object.entries(setup.categories).sort((a,b)=>a[1].localeCompare(b[1])))sel.add(new Option(name,id));
+    const confirm=button("Save category",()=>{if(sel.value)save("category",sel.value)});confirm.hidden=true;sel.onchange=()=>confirm.hidden=!sel.value;
+    options.append(sel,confirm);cat.append(options)}p.append(cat);controls()}
+async function work(fn){if(busy)return;busy=true;controls();try{await fn()}catch(e){message(e.message)}finally{busy=false;controls()}}
+async function reloadBatch(wanted){setup=await api(query(batch));cards=setup.rows.filter(r=>!skipped.includes(r.id));at=Math.max(0,cards.findIndex(r=>r.id===wanted));render()}
+async function start(){await work(async()=>{message("Loading recent purchases…");setup=await api(query());cards=setup.rows;batch=cards.map(r=>r.id);at=0;started=true;message(setup.hintNotice||"");render();
+  if(!cards.length){$("intro").textContent=skipped.length?"No more purchases to review this visit. Skipped purchases were not changed.":"No recent purchases need a choice."}})}
+async function save(field,value){const row=cards[at];await work(async()=>{const out=await api("/api/quick",{id:row.id,state:row.state,field,value});undoId=out.action;undoRow=row.id;
+  handled.push(row.id);message("Choice saved.");await reloadBatch(row.id)})}
+$("undo").onclick=()=>work(async()=>{await api("/api/quick/undo",{action:undoId});undoId=null;handled=handled.filter(i=>i!==undoRow);skipped=skipped.filter(i=>i!==undoRow);
+  if(!batch.includes(undoRow))batch=[undoRow];started=true;message("Last choice undone.");await reloadBatch(undoRow)});
+$("skip").onclick=()=>{if(busy||!cards[at])return;skipped.push(cards[at].id);cards.splice(at,1);at=Math.max(0,Math.min(at,cards.length-1));message("Skipped. Nothing was saved.");render()};
+$("start").onclick=start;$("refresh").onclick=status;status();
+setInterval(()=>{if(!document.hidden&&!busy)status()},60000);
+</script></body></html>

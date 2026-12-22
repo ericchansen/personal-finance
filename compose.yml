@@ -8,6 +8,11 @@
 # Optional: WF_IMAGE, WF_BIND_ADDR, WF_PORT, WF_CORS_ALLOW_ORIGINS, SYNC_AT, SYNC_PING_URL.
 name: wealthfolio
 
+x-finance-app: &finance-app
+  build: .
+  image: "${FINANCE_APP_IMAGE:-wealthfolio-local-app:latest}"
+  pull_policy: never
+
 services:
   wealthfolio:
     # Keep the version and multi-platform digest explicit. Override only after
@@ -45,7 +50,7 @@ services:
         max-file: "3"
 
   sync:
-    build: .
+    <<: *finance-app
     container_name: wealthfolio-sync
     restart: unless-stopped
     init: true
@@ -67,4 +72,46 @@ services:
       interval: 5m
       timeout: 10s
       start_period: 10m
+    logging: *logging
+
+  review:
+    <<: *finance-app
+    profiles: [review]
+    container_name: wealthfolio-review
+    command: ["python", "-m", "labeling.service"]
+    init: true
+    restart: unless-stopped
+    read_only: true
+    user: "${REVIEW_UID:-1000}:${REVIEW_GID:-1000}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - "/run/finance-review:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=${REVIEW_UID:-1000},gid=${REVIEW_GID:-1000}"
+    ports:
+      - "127.0.0.1:${REVIEW_PORT:-8089}:${REVIEW_PORT:-8089}"
+    environment:
+      TZ: "${TZ:?Set TZ in compose.env}"
+      SYNC_AT: "${SYNC_AT:-06:00}"
+      REVIEW_PORT: "${REVIEW_PORT:-8089}"
+      WEALTHFOLIO_PASSWORD: "${WEALTHFOLIO_PASSWORD:?Set WEALTHFOLIO_PASSWORD}"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - "${FINANCE_DATA}/labels:/finance/labels"
+      - "${FINANCE_DATA}/maintenance:/finance/maintenance"
+      - "${FINANCE_DATA}/raw/simplefin:/finance/raw/simplefin:ro"
+      - type: bind
+        source: "${FINANCE_DATA}/simplefin/local-last-sync.json"
+        target: /finance/simplefin/local-last-sync.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: "${FINANCE_DATA}/simplefin/account-map.json"
+        target: /finance/simplefin/account-map.json
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.environ['REVIEW_PORT']+'/healthz',timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
     logging: *logging

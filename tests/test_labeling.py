@@ -370,7 +370,7 @@ def test_issuer_file_cardmembers_label_shared_card_rows(tmp_path, world):
 def test_canvas_api_labels_audits_and_backs_up_once(world):
     fake, ws = world
     app = Labeler(ws)
-    assert fake.backups == 1 and "Synced" in app.notice
+    assert fake.backups == 0 and not app.notice  # opening the labeler never writes to the app
     card = app.handle("GET", "/api/card", {}, {})["card"]
     assert card["merchant"] == "HARDWARE STORE" and card["rows"][0]["guess"]["value"] in ws.spenders
     app.handle("POST", "/api/label", {}, {"value": "Ben", "ids": [card["rows"][0]["id"]]})
