@@ -20,6 +20,13 @@ from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo
 
+COMPOSE_URL = "http://wealthfolio:8088"
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
 
 class WealthfolioError(RuntimeError):
     def __init__(self, status: int, path: str, body: str):
@@ -56,23 +63,26 @@ def source_day_timestamp(value: date, zone: tzinfo = timezone.utc) -> str:
 
 
 class WealthfolioClient:
-    def __init__(self, base_url: str = "http://127.0.0.1:8088", timeout: int = 120):
+    def __init__(self, base_url: str = "http://127.0.0.1:8088", timeout: int = 120, *, compose=False):
         self.base = base_url.rstrip("/")
         host = urllib.parse.urlsplit(self.base).hostname
-        if host != "localhost" and not ipaddress.ip_address(host).is_loopback:
+        peer = compose and self.base == COMPOSE_URL
+        if not peer and host != "localhost" and not ipaddress.ip_address(host).is_loopback:
             raise ValueError("Wealthfolio URL must be loopback")
+        self.origin = "http://127.0.0.1:8088" if peer else self.base
         self.api = f"{self.base}/api/v1"
         self.timeout = timeout
         self._jar = http.cookiejar.CookieJar()
         self._password: str | None = None
-        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._jar))
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(),
+                                                  urllib.request.HTTPCookieProcessor(self._jar))
 
     def _request(self, method: str, path: str, payload: Any = None, retry: bool = True) -> Any:
         body = json.dumps(payload).encode() if payload is not None else None
         req = urllib.request.Request(self.api + path, data=body, method=method)
         req.add_header("Content-Type", "application/json")
         # The server enforces an explicit CORS origin allowlist.
-        req.add_header("Origin", self.base)
+        req.add_header("Origin", self.origin)
         try:
             with self._opener.open(req, timeout=self.timeout) as response:
                 raw = response.read().decode()

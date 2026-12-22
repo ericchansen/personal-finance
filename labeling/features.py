@@ -49,20 +49,30 @@ def merchant_pattern(key: str) -> str:
     return rf"(?i)^[^A-Z]*(?:(?:{noise})[^A-Z]+)*{body}{tail}"
 
 
-def raw_index(data_dir: Path) -> dict[str, dict]:
-    """SimpleFIN extras (payee, MCC, time of day) keyed like activity idempotency keys."""
-    index = {}
-    for path in sorted((data_dir / "raw" / "simplefin").glob("*/*.json")):
+def raw_index(data_dir: Path, *, wanted=None, account_ids=()) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Source transactions and the last observed account identities, never queried from an institution."""
+    index, accounts = {}, {}
+    for path in sorted((data_dir / "raw" / "simplefin").glob("*/*.json"), reverse=wanted is not None):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         for account in payload.get("accounts") or []:
+            source = account.get("id")
+            if not source:
+                continue
+            if wanted is None or source not in accounts:
+                accounts[source] = {"name": account.get("name"), "institution": (account.get("org") or {}).get("name")}
             for txn in account.get("transactions") or []:
-                index[f"simplefin:{account.get('id')}:{txn.get('id')}"] = {
-                    key: txn.get(key) for key in ("payee", "mcc", "transacted_at")
+                k = f"simplefin:{source}:{txn.get('id')}"
+                if wanted is not None and (k not in wanted or k in index):
+                    continue
+                index[k] = {
+                    "sourceAccount": source, **{key: txn.get(key) for key in ("id", "payee", "memo", "description", "mcc", "transacted_at")}
                 }
-    return index
+        if wanted is not None and wanted <= index.keys() and set(account_ids) <= accounts.keys():
+            break
+    return index, accounts
 
 
 def features(row: dict, raw: dict | None = None, zone=timezone.utc, merchant: str | None = None) -> list[str]:

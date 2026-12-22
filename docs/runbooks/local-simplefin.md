@@ -81,6 +81,10 @@ the previous image; never point an older image at a migrated database.
 
 ## Check
 
+The [Finance review monitor](labeling.md#finance-review) shows the last actual scheduled
+run even if Wealthfolio is temporarily unreachable. Neither opening it nor refreshing it
+fetches bank data or substitutes a preview for the last actual run.
+
 ```powershell
 dc run --rm --no-deps sync python -m importers.simplefin.local_sync --check
 ```

@@ -100,17 +100,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--undo", action="store_true", help="llm: undo the last batch written by --apply")
     args = parser.parse_args(argv)
     data_dir = Path(args.data_dir)
+    if args.command == "serve":
+        from labeling.serve import serve
+        serve(data_dir, args.base_url, args.port)
+        return 0
     if not (data_dir / "labels" / "config.json").exists():
         print("labeling is not configured: <data>/labels/config.json is missing", file=sys.stderr)
         return 0 if args.command == "apply" else 2
     ws = Workspace(data_dir, connect(data_dir, args.base_url), by=f"labeling {args.command}")
-    if args.command in ("apply", "serve") and "events" not in ws.config:
+    if args.command == "apply" and "events" not in ws.config:
         print("run `python -m labeling setup` first", file=sys.stderr)
         return 2
-    if args.command == "serve":
-        from labeling.serve import serve
-        serve(ws, args.port)
-        return 0
     if args.command == "status":
         print(json.dumps({**ws.status(), "eval": latest_eval(ws)}, indent=2))
         return 0

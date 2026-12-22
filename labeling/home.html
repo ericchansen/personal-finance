@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Finance review</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f5f8;--panel:#fff;--ink:#202331;--muted:#565e70;--soft:#eef0f6;--edge:#b4b9c7;--accent:#4934a0;--action:#fff;--pick:#eae5ff;--alert:#865009;--error:#a12839}
+@media(prefers-color-scheme:dark){:root{--bg:#17181d;--panel:#22242c;--ink:#f0eff5;--muted:#b2b5c3;--soft:#2e303b;--edge:#656b7d;--accent:#c1afff;--action:#201839;--pick:#3c3453;--alert:#edc281;--error:#ffacb8}}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main{max-width:780px;margin:auto;padding:24px clamp(14px,4vw,32px)}header,.line,.actions,.choices{display:flex;gap:10px;align-items:center}.line,header{justify-content:space-between}
+h1,h2,h3,p,fieldset{margin:0}h1{font-size:1.3rem;letter-spacing:-.035em}h2{font-size:1.05rem}header a,.quiet,summary{font:inherit;color:var(--muted)}
+a,button,summary,select{cursor:pointer}button,select{font:inherit;color:inherit}button:disabled,select:disabled{opacity:.55;cursor:default}
+button,select{background:var(--panel);border:1px solid var(--edge);padding:7px 12px;border-radius:7px}
+button:enabled:hover,select:hover{background:var(--soft)}:is(button,select,a,summary):focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+header a{text-decoration:none}header a:hover{text-decoration:underline}.quiet{border:0;background:none;padding:5px 0;text-decoration:underline;text-underline-offset:3px}
+#health{margin:8px 0 20px;font-size:.86rem}#health summary{width:fit-content}#health summary strong{color:var(--alert);font-weight:600}
+#diagnostics{margin:8px 0;max-width:65ch}#diagnostics details{margin:5px 0}#diagnostics p,small{color:var(--muted)}ul{padding-left:20px;margin:4px 0}
+#welcome,#purchase{padding:clamp(16px,3vw,24px);background:var(--panel);border-radius:12px}
+#welcome h2{font-size:1.5rem;letter-spacing:-.04em}#welcome p{margin:4px 0 14px;color:var(--muted)}
+.primary{background:var(--accent);border-color:var(--accent);color:var(--action);font-weight:650}.primary:enabled:hover{background:var(--accent);filter:brightness(.94)}
+#batchhead{margin-bottom:8px}#position{font-size:.85rem;color:var(--muted)}#ticks{display:inline-flex;gap:3px;margin-left:8px;vertical-align:middle}#ticks i{width:12px;height:4px;border-radius:3px;background:var(--edge)}#ticks .past,#ticks .current{background:var(--accent)}
+.identity{align-items:baseline;gap:16px}.identity h3,.amount{font-size:clamp(1.4rem,3.5vw,1.85rem);letter-spacing:-.04em;line-height:1.2}
+.identity h3{overflow-wrap:anywhere}.amount{white-space:nowrap;font-weight:650;font-variant-numeric:tabular-nums}.meta{font-size:.88rem;color:var(--muted);margin-top:4px}
+#source{margin-top:9px;font-weight:550;overflow-wrap:anywhere}#evidence{font-size:.87rem;margin-top:2px}#evidence dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;margin:6px 0}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:18px 0 16px}.fields fieldset{border:0;padding:0;min-width:0}legend{font-size:.87rem;font-weight:650;padding:0;margin-bottom:5px}
+.choices{gap:5px;flex-wrap:wrap}.choice{min-height:36px;padding:5px 12px}.choice[aria-pressed=true]{background:var(--pick);border-color:var(--accent);color:var(--accent);font-weight:650}
+select{width:100%;min-height:36px;padding:4px 8px}.hint{display:block;margin-top:4px;color:var(--muted);font-size:.82rem}.hint button{color:var(--accent);font-size:inherit}
+.actions{flex-wrap:wrap;gap:14px}#feedback{font-size:.88rem;margin:0 0 7px}#feedback:empty{display:none}#feedback.error{color:var(--error)}#receipt{margin:9px 0;color:var(--muted);font-size:.86rem}#receipt button{margin-left:8px}
+@media(max-width:530px){main{padding-top:16px}.fields{grid-template-columns:1fr;gap:11px;margin:14px 0}.identity{gap:8px}.choice{min-width:60px}.choices{gap:6px}}
+</style></head><body><main>
+<header><h1>Finance review</h1><a href="/labeler">Full spending labeler ↗</a></header>
+<details id="health"><summary><span id="fresh">Checking update…</span> <strong id="attention"></strong></summary>
+<div id="diagnostics"></div><button class="quiet" id="refresh">Refresh status</button></details>
+<section id="welcome"><h2>Recent purchases</h2><p id="intro">Review five at a time. Choose who each purchase was for and how to categorize it.</p>
+<button class="primary" id="start">Review purchases</button> <span id="loading" role="status"></span></section>
+<section id="batch" hidden><div class="line" id="batchhead"><h2>Recent purchases</h2><span><span id="position"></span><span aria-hidden="true" id="ticks"></span></span></div>
+<article id="purchase" aria-labelledby="merchant">
+<div class="line identity"><h3 id="merchant" tabindex="-1"></h3><span class="amount" id="amount"></span></div>
+<p class="meta" id="meta"></p><p id="source"></p><details id="evidence"><summary>Transaction details</summary><dl></dl></details>
+<form id="decision"><div class="fields"><fieldset><legend>Who was this for?</legend><div id="people" class="choices"></div><div class="hint" id="whohint"></div></fieldset>
+<fieldset><legend><label for="category">Category</label></legend><div id="categorycontrol"></div><div class="hint" id="cathint"></div></fieldset></div>
+<p id="feedback" role="status"></p><div class="actions"><button id="save" class="primary" disabled>Save &amp; next</button>
+<button type="button" id="skip" class="quiet">Skip for now</button><button type="button" id="reload" class="quiet" hidden>Reload purchase</button></div></form>
+</article></section><div id="receipt" role="status"><span></span><button type="button" class="quiet" id="undo" hidden>Undo</button></div>
+</main><script src="/session.js"></script><script src="/quick.js"></script></body></html>
